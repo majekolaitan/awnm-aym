@@ -55,7 +55,13 @@ export const attachContext: MiddlewareHandler<AppEnv> = createMiddleware<AppEnv>
   async (c, next) => {
     const db = getDb(c.env.DB);
     const url = new URL(c.req.url);
-    const origin = url.origin;
+    const fwdHost = c.req.header('X-Forwarded-Host');
+    const fwdProto = c.req.header('X-Forwarded-Proto') || 'http';
+    const isLocalDev = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+    const origin =
+      isLocalDev && fwdHost && /^localhost(:\d+)?$/.test(fwdHost)
+        ? `${fwdProto}://${fwdHost}`
+        : url.origin;
     const ip = c.req.header('CF-Connecting-IP') || c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() || 'unknown';
 
     c.set('db', db);

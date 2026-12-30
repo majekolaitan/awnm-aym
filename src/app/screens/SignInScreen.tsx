@@ -80,9 +80,13 @@ export function SignInScreen() {
         credentials: 'same-origin',
         body: JSON.stringify({ provider: 'google', callbackURL }),
       });
-      const data = (await res.json().catch(() => ({}))) as { url?: string; message?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        url?: string;
+        message?: string;
+        error?: { message?: string };
+      };
       if (!res.ok || !data.url) {
-        throw new Error(data.message || 'Could not start Google sign-in.');
+        throw new Error(data.error?.message || data.message || 'Could not start Google sign-in.');
       }
       window.location.href = data.url;
     } catch (err) {
