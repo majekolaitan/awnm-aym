@@ -1,0 +1,96 @@
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  overflow: hidden;
+}
+
+.top {
+  padding: var(--s4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  border-top: 6px solid var(--primary);
+}
+
+.eventTitle {
+  font-size: var(--fs-lg);
+  font-weight: 700;
+}
+
+.meta {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+.tear {
+  border-top: 2px dashed var(--line);
+  margin: 0 var(--s3);
+}
+
+.warnBand {
+  background: var(--warn-soft);
+  color: var(--warn);
+  text-align: center;
+  padding: var(--s2) var(--s3);
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.bottom {
+  padding: var(--s4);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s3);
+  text-align: center;
+}
+
+.qrWrap {
+  background: var(--qr-bg);
+  padding: var(--s2);
+  border-radius: var(--r-control);
+  border: 1px solid var(--line);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.qrCanvas {
+  display: block;
+  width: 192px;
+  height: 192px;
+}
+
+.code {
+  font-family: var(--mono);
+  font-size: var(--fs-lg);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.holderRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+
+.holderName {
+  font-weight: 600;
+  font-size: var(--fs-base);
+}
+
+.checkedNote {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  width: 100%;
+}

@@ -1,0 +1,103 @@
+.toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3) var(--s4);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.monthRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
+.monthTitle {
+  font-size: var(--fs-lg);
+  font-weight: 700;
+}
+
+.navBtns {
+  display: flex;
+  align-items: center;
+}
+
+.navBtn {
+  width: var(--touch);
+  height: var(--touch);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  border-radius: var(--r-control);
+}
+
+.segmented {
+  display: inline-flex;
+  width: 100%;
+  background: var(--surface-2);
+  border-radius: var(--r-control);
+  padding: 3px;
+  gap: 2px;
+}
+
+.segBtn {
+  flex: 1;
+  min-height: var(--touch);
+  border: 0;
+  border-radius: calc(var(--r-control) - 2px);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.segActive {
+  background: var(--surface);
+  color: var(--primary);
+}
+
+.filterRow {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+
+.chip {
+  min-height: var(--touch);
+  padding: 0 var(--s4);
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chipActive {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: var(--primary);
+}
+
+@media (min-width: 768px) {
+  .toolbar {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--s3) var(--s6);
+  }
+
+  .segmented {
+    width: auto;
+    min-width: 280px;
+  }
+}

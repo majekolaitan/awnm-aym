@@ -1,0 +1,677 @@
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { Hono } from 'hono';
+import * as v from 'valibot';
+import { CONSENT_VERSION } from '../../shared/constants';
+import { normalizeNigerianPhone } from '../../shared/format';
+import { getDefaultFeedUnitIds } from '../../shared/permissions';
+import {
+  followSchema,
+  notificationPrefsSchema,
+  profileWriteSchema,
+  pushSubSchema,
+} from '../../shared/schemas';
+import type { TicketSummary, Unit } from '../../shared/types';
+import { jsonError, requireAuth, type AppEnv } from '../auth/middleware';
+import {
+  assignments,
+  attendees,
+  events,
+  eventFamilies,
+  exceptions,
+  follows,
+  invitations,
+  notifications,
+  profiles,
+  pushSubscriptions,
+  submissions,
+  units,
+  user as userTable,
+} from '../db/schema';
+import { writeAudit } from '../services/audit';
+import { randomId } from '../services/crypto';
+import { resolveOccurrenceSnapshot } from '../services/events';
+import { signToken, tokenExpirySeconds } from '../services/tokens';
+
+export const meRoutes = new Hono<AppEnv>();
+
+meRoutes.get('/me', requireAuth, async (c) => {
+  const db = c.get('db');
+  const authUser = c.get('user')!;
+  const prof = await db.select().from(profiles).where(eq(profiles.userId, authUser.id)).get();
+
+  return c.json({
+    userId: authUser.id,
+    email: authUser.email,
+    fullName: prof?.fullName || authUser.name || '',
+    phone: prof?.phone || '',
+    districtId: prof?.districtId || '',
+    churchId: prof?.churchId ?? null,
+    churchOther: prof?.churchOther ?? null,
+    consentVersion: prof?.consentVersion || '',
+    consentedAt: prof?.consentedAt ?? 0,
+    alertsSeenAt: prof?.alertsSeenAt ?? 0,
+    preferences: {
+      reminders: prof?.prefReminders ?? true,
+      newEvents: prof?.prefNewEvents ?? true,
+      changes: prof?.prefChanges ?? true,
+      payments: prof?.prefPayments ?? true,
+    },
+    profileComplete: Boolean(prof?.adultConfirmed && prof?.districtId && prof?.consentVersion),
+    isSuperAdmin: authUser.isSuperAdmin,
+    assignments: authUser.assignments,
+  });
+});
+
+meRoutes.patch('/me', requireAuth, async (c) => {
+  const db = c.get('db');
+  const authUser = c.get('user')!;
+  let raw: unknown;
+  try {
+    raw = await c.req.json();
+  } catch {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Invalid JSON body.');
+  }
+
+  // Handle preferences-only update
+  const prefParse = v.safeParse(notificationPrefsSchema, raw);
+  if (prefParse.success && !('fullName' in (raw as Record<string, unknown>))) {
+    await db
+      .update(profiles)
+      .set({
+        prefReminders: prefParse.output.reminders,
+        prefNewEvents: prefParse.output.newEvents,
+        prefChanges: prefParse.output.changes,
+        prefPayments: prefParse.output.payments,
+        updatedAt: Date.now(),
+      })
+      .where(eq(profiles.userId, authUser.id));
+    return c.json({ ok: true });
+  }
+
+  const parsed = v.safeParse(profileWriteSchema, raw);
+  if (!parsed.success) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', parsed.issues[0]?.message || 'Check your profile details.');
+  }
+
+  const phone = normalizeNigerianPhone(parsed.output.phone);
+  if (!phone) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Enter a valid Nigerian phone number.', {
+      phone: 'Enter a valid phone number.',
+    });
+  }
+
+  const existing = await db.select().from(profiles).where(eq(profiles.userId, authUser.id)).get();
+  const isFirstComplete = !existing?.adultConfirmed || !existing?.consentVersion;
+  if (isFirstComplete) {
+    if (!parsed.output.adultConfirmed) {
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Accounts are for people aged 18 and over.');
+    }
+    if (!parsed.output.privacyConsent) {
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Tick the privacy consent box to continue.');
+    }
+  }
+
+  const now = Date.now();
+  await db
+    .insert(profiles)
+    .values({
+      userId: authUser.id,
+      fullName: parsed.output.fullName,
+      phone,
+      districtId: parsed.output.districtId,
+      churchId: parsed.output.churchId,
+      churchOther: parsed.output.churchOther,
+      adultConfirmed: true,
+      consentVersion: CONSENT_VERSION,
+      consentedAt: existing?.consentedAt || now,
+      alertsSeenAt: existing?.alertsSeenAt || now,
+      prefReminders: existing?.prefReminders ?? true,
+      prefNewEvents: existing?.prefNewEvents ?? true,
+      prefChanges: existing?.prefChanges ?? true,
+      prefPayments: existing?.prefPayments ?? true,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: profiles.userId,
+      set: {
+        fullName: parsed.output.fullName,
+        phone,
+        districtId: parsed.output.districtId,
+        churchId: parsed.output.churchId,
+        churchOther: parsed.output.churchOther,
+        adultConfirmed: true,
+        consentVersion: CONSENT_VERSION,
+        consentedAt: existing?.consentedAt || now,
+        updatedAt: now,
+      },
+    });
+
+  await db
+    .update(userTable)
+    .set({ name: parsed.output.fullName, updatedAt: new Date(now) })
+    .where(eq(userTable.id, authUser.id));
+
+  return c.json({ ok: true });
+});
+
+// Preview what will be cancelled if account is deleted
+meRoutes.get('/me/delete-preview', requireAuth, async (c) => {
+  const db = c.get('db');
+  const authUser = c.get('user')!;
+  const now = Date.now();
+
+  const liveSubs = await db
+    .select({
+      id: submissions.id,
+      eventId: submissions.eventId,
+      occurrenceKey: submissions.occurrenceKey,
+      paymentRef: submissions.paymentRef,
+      eventTitle: events.title,
+      startAt: events.startAt,
+      endAt: events.endAt,
+      allDay: events.allDay,
+      venue: events.venue,
+      town: events.town,
+      onlineOnly: events.onlineOnly,
+      recurrenceJson: events.recurrenceJson,
+      eventStatus: events.status,
+      isGroup: submissions.isGroup,
+      status: submissions.status,
+    })
+    .from(submissions)
+    .innerJoin(events, eq(submissions.eventId, events.id))
+    .where(
+      and(
+        eq(submissions.userId, authUser.id),
+        sql`${submissions.status} IN ('pending_payment', 'proof_submitted', 'confirmed')`,
+      ),
+    );
+
+  const eventIds = Array.from(new Set(liveSubs.map((s) => s.eventId)));
+  const excRows =
+    eventIds.length > 0
+      ? await db.select().from(exceptions).where(inArray(exceptions.eventId, eventIds))
+      : [];
+  const excMap = new Map(excRows.map((e) => [`${e.eventId}:${e.occurrenceKey}`, e]));
+
+  const futureRegs = liveSubs
+    .map((s) => {
+      const exc = excMap.get(`${s.eventId}:${s.occurrenceKey}`);
+      const resolved = resolveOccurrenceSnapshot(
+        {
+          title: s.eventTitle,
+          startAt: s.startAt,
+          endAt: s.endAt,
+          allDay: s.allDay,
+          venue: s.venue,
+          town: s.town,
+          onlineOnly: s.onlineOnly,
+          recurrenceJson: s.recurrenceJson,
+          status: s.eventStatus,
+        },
+        exc,
+        s.occurrenceKey,
+      );
+      return {
+        id: s.id,
+        paymentRef: s.paymentRef,
+        eventTitle: resolved.title,
+        startAt: resolved.startAt,
+        isGroup: s.isGroup,
+        status: s.status,
+      };
+    })
+    .filter((r) => r.startAt > now);
+
+  return c.json({
+    futureRegistrations: futureRegs,
+    roleCount: authUser.assignments.length,
+  });
+});
+
+// Delete account: cancel future registrations, anonymise past, remove roles, keep unit events
+meRoutes.delete('/me', requireAuth, async (c) => {
+  const db = c.get('db');
+  const authUser = c.get('user')!;
+  const now = Date.now();
+
+  const userSubs = await db
+    .select({
+      id: submissions.id,
+      eventId: submissions.eventId,
+      occurrenceKey: submissions.occurrenceKey,
+      status: submissions.status,
+      feeKobo: submissions.feeKobo,
+      eventTitle: events.title,
+      startAt: events.startAt,
+      endAt: events.endAt,
+      allDay: events.allDay,
+      venue: events.venue,
+      town: events.town,
+      onlineOnly: events.onlineOnly,
+      recurrenceJson: events.recurrenceJson,
+      eventStatus: events.status,
+    })
+    .from(submissions)
+    .innerJoin(events, eq(submissions.eventId, events.id))
+    .where(eq(submissions.userId, authUser.id));
+
+  const eventIds = Array.from(new Set(userSubs.map((s) => s.eventId)));
+  const excRows =
+    eventIds.length > 0
+      ? await db.select().from(exceptions).where(inArray(exceptions.eventId, eventIds))
+      : [];
+  const excMap = new Map(excRows.map((e) => [`${e.eventId}:${e.occurrenceKey}`, e]));
+
+  for (const s of userSubs) {
+    const exc = excMap.get(`${s.eventId}:${s.occurrenceKey}`);
+    const resolved = resolveOccurrenceSnapshot(
+      {
+        title: s.eventTitle,
+        startAt: s.startAt,
+        endAt: s.endAt,
+        allDay: s.allDay,
+        venue: s.venue,
+        town: s.town,
+        onlineOnly: s.onlineOnly,
+        recurrenceJson: s.recurrenceJson,
+        status: s.eventStatus,
+      },
+      exc,
+      s.occurrenceKey,
+    );
+    if (resolved.startAt > now) {
+      await db
+        .update(submissions)
+        .set({
+          status: 'cancelled',
+          userId: null,
+          email: null,
+          phone: null,
+          refundToArrange: s.status === 'confirmed' && s.feeKobo > 0,
+          updatedAt: now,
+        })
+        .where(eq(submissions.id, s.id));
+      await db
+        .update(attendees)
+        .set({
+          cancelledAt: now,
+          name: 'Deleted Account',
+          normalisedName: 'deleted account',
+          phone: null,
+          guardianName: null,
+          guardianPhone: null,
+          anonymisedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(attendees.submissionId, s.id));
+    } else {
+      await db
+        .update(submissions)
+        .set({ userId: null, email: null, phone: null, senderName: null, updatedAt: now })
+        .where(eq(submissions.id, s.id));
+      await db
+        .update(attendees)
+        .set({
+          name: 'Anonymised',
+          normalisedName: 'anonymised',
+          phone: null,
+          guardianName: null,
+          guardianPhone: null,
+          anonymisedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(attendees.submissionId, s.id));
+    }
+  }
+
+  await db.delete(assignments).where(eq(assignments.userId, authUser.id));
+  await db.delete(follows).where(eq(follows.userId, authUser.id));
+  await db.delete(pushSubscriptions).where(eq(pushSubscriptions.userId, authUser.id));
+  await db.delete(userTable).where(eq(userTable.id, authUser.id));
+
+  return c.json({ ok: true });
+});
+
+meRoutes.get('/me/tickets', requireAuth, async (c) => {
+  const db = c.get('db');
+  const authUser = c.get('user')!;
+  const now = Date.now();
+
+  const rows = await db
+    .select({
+      subId: submissions.id,
+      paymentRef: submissions.paymentRef,
+      isGroup: submissions.isGroup,
+      eventId: submissions.eventId,
+      occKey: submissions.occurrenceKey,
+      status: submissions.status,
+      feeKobo: submissions.feeKobo,
+      totalDueKobo: submissions.totalDueKobo,
+      holdExpiresAt: submissions.holdExpiresAt,
+      attId: attendees.id,
+      number: attendees.number,
+      attName: attendees.name,
+      gender: attendees.gender,
+      ageGroup: attendees.ageGroup,
+      cancelledAt: attendees.cancelledAt,
+      familyId: events.familyId,
+      eventTitle: events.title,
+      eventStatus: events.status,
+      startAt: events.startAt,
+      endAt: events.endAt,
+      allDay: events.allDay,
+      venue: events.venue,
+      town: events.town,
+      onlineOnly: events.onlineOnly,
+      recurrenceJson: events.recurrenceJson,
+      unitId: events.unitId,
+    })
+    .from(attendees)
+    .innerJoin(submissions, eq(attendees.submissionId, submissions.id))
+    .innerJoin(events, eq(submissions.eventId, events.id))
+    .where(eq(submissions.userId, authUser.id))
+    .orderBy(desc(events.startAt));
+
+  if (rows.length === 0) return c.json({ tickets: [] });
+
+  const famIds = Array.from(new Set(rows.map((r) => r.familyId)));
+  const unitIds = Array.from(new Set(rows.map((r) => r.unitId)));
+  const evIds = Array.from(new Set(rows.map((r) => r.eventId)));
+  const famRows = await db.select().from(eventFamilies).where(inArray(eventFamilies.id, famIds));
+  const unitRows = await db.select().from(units).where(inArray(units.id, unitIds));
+  const excRows = await db.select().from(exceptions).where(inArray(exceptions.eventId, evIds));
+  const famMap = new Map(famRows.map((f) => [f.id, f]));
+  const unitMap = new Map(unitRows.map((u) => [u.id, u]));
+  const excMap = new Map(excRows.map((e) => [`${e.eventId}:${e.occurrenceKey}`, e]));
+
+  const tickets: TicketSummary[] = await Promise.all(
+    rows.map(async (r) => {
+      const fam = famMap.get(r.familyId);
+      const unit = unitMap.get(r.unitId);
+      const exc = excMap.get(`${r.eventId}:${r.occKey}`);
+      const resolved = resolveOccurrenceSnapshot(
+        {
+          title: r.eventTitle,
+          startAt: r.startAt,
+          endAt: r.endAt,
+          allDay: r.allDay,
+          venue: r.venue,
+          town: r.town,
+          onlineOnly: r.onlineOnly,
+          recurrenceJson: r.recurrenceJson,
+          status: r.eventStatus,
+        },
+        exc,
+        r.occKey,
+      );
+      const exp = tokenExpirySeconds(resolved.endAt);
+      const effStatus =
+        r.status === 'pending_payment' && r.holdExpiresAt && r.holdExpiresAt <= now
+          ? 'expired'
+          : (r.status as TicketSummary['status']);
+      return {
+        submissionId: r.subId,
+        attendeeId: r.attId,
+        number: r.number,
+        paymentRef: r.paymentRef,
+        isGroup: r.isGroup,
+        eventId: r.eventId,
+        familyId: r.familyId,
+        code: fam?.code ?? '',
+        slug: fam?.slug ?? '',
+        eventTitle: resolved.title,
+        eventStatus: (resolved.cancelled && r.eventStatus === 'published'
+          ? 'cancelled'
+          : r.eventStatus) as TicketSummary['eventStatus'],
+        occurrenceKey: r.occKey,
+        startAt: resolved.startAt,
+        endAt: resolved.endAt,
+        allDay: resolved.allDay,
+        venue: resolved.venue,
+        town: resolved.town,
+        unitName: unit?.name ?? '',
+        attendeeName: r.attName,
+        gender: r.gender as TicketSummary['gender'],
+        ageGroup: r.ageGroup as TicketSummary['ageGroup'],
+        status: effStatus,
+        attendeeCancelledAt: r.cancelledAt,
+        feeKobo: r.feeKobo,
+        totalDueKobo: r.totalDueKobo,
+        holdExpiresAt: r.holdExpiresAt,
+        viewToken: await signToken({ p: 'view', sid: r.subId, aid: r.attId, exp }, c.env.TOKEN_SECRET),
+        manageToken: await signToken({ p: 'manage', sid: r.subId, exp }, c.env.TOKEN_SECRET),
+        lastCheckedAt: now,
+      };
+    }),
+  );
+
+  return c.json({ tickets });
+});
+
+meRoutes.get('/me/alerts', requireAuth, async (c) => {
+  const db = c.get('db');
+  const authUser = c.get('user')!;
+  const prof = await db.select().from(profiles).where(eq(profiles.userId, authUser.id)).get();
+  const seenAt = prof?.alertsSeenAt ?? 0;
+
+  const allUnits = (await db.select().from(units)) as unknown as Unit[];
+  const feedUnitIds = Array.from(
+    getDefaultFeedUnitIds(
+      allUnits,
+      prof?.districtId,
+      prof?.churchId,
+      authUser.assignments,
+      false,
+    ),
+  );
+  const leaderUnitIds = authUser.assignments.map((a) => a.unitId);
+  const isAdmin =
+    authUser.isSuperAdmin || authUser.assignments.some((a) => a.role === 'mission_admin');
+
+  const userRegs = await db
+    .select({ eventId: submissions.eventId, occKey: submissions.occurrenceKey })
+    .from(submissions)
+    .where(eq(submissions.userId, authUser.id));
+  const eventDateKeys = userRegs.map((r) => `${r.eventId}:${r.occKey}`);
+
+  const rows = await db
+    .select()
+    .from(notifications)
+    .orderBy(desc(notifications.createdAt))
+    .limit(120);
+
+  const visible = rows.filter((n) => {
+    if (n.audienceType === 'person') return n.audienceId === authUser.id;
+    if (n.audienceType === 'unit_feed') return feedUnitIds.includes(n.audienceId);
+    if (n.audienceType === 'unit_leaders') return leaderUnitIds.includes(n.audienceId);
+    if (n.audienceType === 'mission_admins') return isAdmin;
+    if (n.audienceType === 'event_date') return eventDateKeys.includes(n.audienceId);
+    return false;
+  });
+
+  if (c.req.query('markSeen') === '1') {
+    await db
+      .update(profiles)
+      .set({ alertsSeenAt: Date.now(), updatedAt: Date.now() })
+      .where(eq(profiles.userId, authUser.id));
+  }
+
+  return c.json({
+    unreadCount: visible.filter((n) => n.createdAt > seenAt).length,
+    alerts: visible.slice(0, 60).map((n) => ({
+      id: n.id,
+      type: n.type,
+      title: n.title,
+      body: n.body,
+      link: n.link,
+      createdAt: n.createdAt,
+      unread: n.createdAt > seenAt,
+    })),
+  });
+});
+
+meRoutes.get('/follows', async (c) => {
+  const db = c.get('db');
+  const user = c.get('user');
+  const deviceId = c.req.query('deviceId') || '';
+
+  if (!user && !deviceId) return c.json({ familyIds: [] });
+
+  const rows = user
+    ? await db.select({ familyId: follows.familyId }).from(follows).where(eq(follows.userId, user.id))
+    : await db.select({ familyId: follows.familyId }).from(follows).where(eq(follows.deviceId, deviceId));
+
+  return c.json({ familyIds: Array.from(new Set(rows.map((r) => r.familyId))) });
+});
+
+meRoutes.post('/follows', async (c) => {
+  const db = c.get('db');
+  const user = c.get('user');
+  const parsed = v.safeParse(followSchema, await c.req.json().catch(() => ({})));
+  if (!parsed.success) return jsonError(c, 400, 'VALIDATION_ERROR', 'Invalid follow request.');
+
+  const { familyId, deviceId } = parsed.output;
+  if (!user && !deviceId) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Sign in or enable notifications on this device.');
+  }
+
+  const existing = user
+    ? await db
+        .select()
+        .from(follows)
+        .where(and(eq(follows.familyId, familyId), eq(follows.userId, user.id)))
+        .get()
+    : await db
+        .select()
+        .from(follows)
+        .where(and(eq(follows.familyId, familyId), eq(follows.deviceId, deviceId!)))
+        .get();
+
+  if (!existing) {
+    await db.insert(follows).values({
+      id: randomId('fol'),
+      familyId,
+      userId: user?.id ?? null,
+      deviceId: user ? null : deviceId ?? null,
+      createdAt: Date.now(),
+    });
+  }
+  return c.json({ ok: true });
+});
+
+meRoutes.delete('/follows', async (c) => {
+  const db = c.get('db');
+  const user = c.get('user');
+  const familyId = c.req.query('familyId') || '';
+  const deviceId = c.req.query('deviceId') || '';
+  if (!familyId) return jsonError(c, 400, 'VALIDATION_ERROR', 'Missing event id.');
+
+  if (user) {
+    await db
+      .delete(follows)
+      .where(and(eq(follows.familyId, familyId), eq(follows.userId, user.id)));
+  } else if (deviceId) {
+    await db
+      .delete(follows)
+      .where(and(eq(follows.familyId, familyId), eq(follows.deviceId, deviceId)));
+  }
+  return c.json({ ok: true });
+});
+
+meRoutes.post('/push-subscriptions', async (c) => {
+  const db = c.get('db');
+  const user = c.get('user');
+  const parsed = v.safeParse(pushSubSchema, await c.req.json().catch(() => ({})));
+  if (!parsed.success) return jsonError(c, 400, 'VALIDATION_ERROR', 'Invalid push subscription.');
+
+  const now = Date.now();
+  await db
+    .insert(pushSubscriptions)
+    .values({
+      id: randomId('ps'),
+      endpoint: parsed.output.endpoint,
+      p256dh: parsed.output.keys.p256dh,
+      auth: parsed.output.keys.auth,
+      userId: user?.id ?? null,
+      deviceId: parsed.output.deviceId ?? null,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: pushSubscriptions.endpoint,
+      set: {
+        p256dh: parsed.output.keys.p256dh,
+        auth: parsed.output.keys.auth,
+        userId: user?.id ?? null,
+        deviceId: parsed.output.deviceId ?? null,
+        updatedAt: now,
+      },
+    });
+  return c.json({ ok: true });
+});
+
+meRoutes.delete('/push-subscriptions', async (c) => {
+  const db = c.get('db');
+  const endpoint = c.req.query('endpoint') || '';
+  if (!endpoint) return jsonError(c, 400, 'VALIDATION_ERROR', 'Missing endpoint.');
+  await db.delete(pushSubscriptions).where(eq(pushSubscriptions.endpoint, endpoint));
+  return c.json({ ok: true });
+});
+
+meRoutes.post('/invitations/:token/accept', requireAuth, async (c) => {
+  const db = c.get('db');
+  const user = c.get('user')!;
+  const token = c.req.param('token');
+  const now = Date.now();
+
+  const inv = await db.select().from(invitations).where(eq(invitations.token, token)).get();
+  if (!inv || inv.acceptedAt || inv.expiresAt < now) {
+    return jsonError(c, 404, 'NOT_FOUND', 'This invitation is invalid or has expired.');
+  }
+  if (inv.email.toLowerCase() !== user.email.toLowerCase()) {
+    return jsonError(c, 403, 'FORBIDDEN', 'This invitation was sent to a different email address.');
+  }
+
+  const existingRole = await db
+    .select()
+    .from(assignments)
+    .where(
+      and(
+        eq(assignments.userId, user.id),
+        eq(assignments.unitId, inv.unitId),
+        eq(assignments.role, inv.role),
+      ),
+    )
+    .get();
+
+  if (!existingRole) {
+    await db.insert(assignments).values({
+      id: randomId('asg'),
+      unitId: inv.unitId,
+      userId: user.id,
+      role: inv.role,
+      title: inv.title,
+      createdBy: inv.createdBy,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  await db
+    .update(invitations)
+    .set({ acceptedAt: now, updatedAt: now })
+    .where(eq(invitations.id, inv.id));
+
+  await writeAudit(db, {
+    actorUserId: user.id,
+    actorLabel: user.email,
+    action: 'invitation_accepted',
+    targetType: 'assignment',
+    targetId: inv.unitId,
+    details: `Accepted ${inv.role} invitation`,
+  });
+
+  return c.json({ ok: true });
+});

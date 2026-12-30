@@ -1,0 +1,21 @@
+.weekdayRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.scopeBox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  padding: var(--s4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.scopeTabs {
+  display: flex;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}

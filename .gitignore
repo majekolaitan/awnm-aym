@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Build & Vite
+dist/
+.vite/
+
+# Cloudflare / Wrangler
+.wrangler/
+worker-configuration.d.ts
+
+# Environment & local secrets (keep .env.example and .dev.vars.example)
+.env
+.env.local
+.env.*.local
+.dev.vars
+.dev.vars.local
+
+# Testing & coverage
+coverage/
+test-results/
+playwright-report/
+playwright/.cache/
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS & editor
+.DS_Store
+Thumbs.db
+*.swp
+*~

@@ -1,0 +1,25 @@
+.googleBtn {
+  width: 100%;
+  min-height: 52px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s3);
+  padding: 0 var(--s4);
+  border-radius: var(--r-control);
+  border: 1px solid var(--google-border);
+  background: var(--google-bg);
+  color: var(--google-text);
+  font-size: var(--fs-base);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.googleBtn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.divider {
+  text-align: center;
+}

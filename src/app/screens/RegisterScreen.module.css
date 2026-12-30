@@ -1,0 +1,49 @@
+.attendeeFieldset {
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  padding: var(--s4);
+  margin: 0;
+}
+
+.attendeeLegend {
+  font-weight: 700;
+  padding: 0 6px;
+}
+
+.attendeeCard {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  overflow: hidden;
+}
+
+.attendeeSummary {
+  min-height: var(--touch);
+  padding: var(--s3) var(--s4);
+  font-weight: 700;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  list-style: none;
+  background: var(--surface-2);
+}
+
+.attendeeSummary::-webkit-details-marker {
+  display: none;
+}
+
+.attendeeSummary::after {
+  content: '+';
+  margin-left: auto;
+  font-size: var(--fs-lg);
+  color: var(--muted);
+}
+
+.attendeeCard[open] .attendeeSummary::after {
+  content: '−';
+}
+
+.attendeeBody {
+  padding: var(--s4);
+  border-top: 1px solid var(--line);
+}

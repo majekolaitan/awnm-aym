@@ -1,0 +1,218 @@
+/* Sabbath closes the week: Saturday column uses sabbath-soft from header to last row */
+.gridWrap {
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+}
+
+.weekday {
+  text-align: center;
+  padding: var(--s2) 0;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.daysGrid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+}
+
+/* Note: 320px / 7 = 45.7px wide x 48px tall (WCAG 2.2 AA 24px min exception per Styling Guide §10) */
+.dayCell {
+  min-height: 48px;
+  border: 0;
+  background: transparent;
+  padding: 4px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 3px;
+  cursor: pointer;
+  color: var(--text);
+}
+
+.dayCellOutside {
+  color: var(--muted);
+  opacity: 0.45;
+}
+
+.dayNum {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.today .dayNum {
+  box-shadow: inset 0 0 0 2px var(--primary);
+}
+
+.selected .dayNum {
+  background: var(--primary);
+  color: var(--on-primary);
+  box-shadow: none;
+}
+
+.dotsRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 8px;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--cat, var(--primary));
+}
+
+.plusDot {
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.daySectionHeader {
+  padding: var(--s2) var(--s4);
+  background: var(--surface-2);
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--text);
+  border-bottom: 1px solid var(--line);
+}
+
+.daySectionSabbath {
+  background: var(--sabbath-soft);
+}
+
+.weekStrip {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.weekDayBtn {
+  min-height: 68px;
+  border: 0;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 0;
+  cursor: pointer;
+  color: var(--text);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+/* Declared after .dayCell and .weekDayBtn so gold column runs from header to last row */
+.sabbathCol,
+.dayCell.sabbathCol,
+.weekDayBtn.sabbathCol {
+  background: var(--sabbath-soft);
+}
+
+.desktopWrap {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--s4);
+  padding: var(--s4);
+}
+
+/* Map FullCalendar v7 classic theme tokens directly to app design tokens for light + dark */
+.desktopCal {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  padding: var(--s3);
+  overflow: hidden;
+  font-family: var(--font);
+  color: var(--text);
+
+  --fc-classic-button: var(--primary);
+  --fc-classic-button-border: var(--primary);
+  --fc-classic-button-strong: var(--primary);
+  --fc-classic-button-strong-border: var(--primary);
+  --fc-classic-button-outline: var(--focus);
+  --fc-classic-button-foreground: var(--on-primary);
+  --fc-classic-primary: var(--primary);
+  --fc-classic-primary-foreground: var(--on-primary);
+  --fc-classic-event: var(--primary);
+  --fc-classic-event-contrast: var(--on-primary);
+  --fc-classic-highlight: var(--primary-soft);
+  --fc-classic-today: var(--primary-soft);
+  --fc-classic-now: var(--danger);
+  --fc-classic-background: var(--surface);
+  --fc-classic-faint: var(--surface-2);
+  --fc-classic-muted: var(--surface-2);
+  --fc-classic-strong: var(--line);
+  --fc-classic-foreground: var(--text);
+  --fc-classic-faint-foreground: var(--muted);
+  --fc-classic-muted-foreground: var(--muted);
+  --fc-classic-border: var(--line);
+  --fc-classic-strong-border: var(--line-strong);
+  --fc-classic-day-header-font-size: var(--fs-xs);
+  --fc-classic-day-number-font-size: var(--fs-sm);
+  --fc-classic-slot-header-font-size: var(--fs-xs);
+  --fc-classic-event-font-size: var(--fs-xs);
+  --fc-classic-event-radius: var(--r-badge);
+  --fc-classic-popover-radius: var(--r-control);
+  --fc-classic-popover-shadow: var(--shadow);
+}
+
+.fcSabbath {
+  background: var(--sabbath-soft);
+}
+
+.fcEvent {
+  cursor: pointer;
+}
+
+.fcEvent[data-cat] {
+  background-color: var(--cat);
+  border-color: var(--cat);
+  color: var(--on-cat);
+  --fc-event-color: var(--cat);
+  --fc-event-contrast-color: var(--on-cat);
+}
+
+.fcEventCancelled {
+  opacity: 0.65;
+  text-decoration: line-through;
+}
+
+.sidePanel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  overflow: hidden;
+}
+
+.loadMoreWrap {
+  padding: var(--s4);
+  display: flex;
+  justify-content: center;
+}
+
+@media (min-width: 1100px) {
+  .desktopWrap {
+    grid-template-columns: 1fr var(--side-panel-w);
+    align-items: start;
+  }
+}
