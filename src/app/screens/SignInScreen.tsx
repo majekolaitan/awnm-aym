@@ -169,6 +169,26 @@ export function SignInScreen() {
           </p>
         </div>
 
+        {import.meta.env.DEV && step === 'email' && (
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {[
+              { label: 'Mission Admin', email: 'admin@awnm.test' },
+              { label: 'District Leader', email: 'district@awnm.test' },
+              { label: 'Member', email: 'member@awnm.test' },
+            ].map((u) => (
+              <Button
+                key={u.email}
+                type="button"
+                variant="quiet"
+                compact
+                onClick={() => setEmail(u.email)}
+              >
+                {u.label}
+              </Button>
+            ))}
+          </div>
+        )}
+
         {inApp && (
           <Banner
             tone="warn"

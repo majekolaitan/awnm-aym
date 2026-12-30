@@ -130,6 +130,12 @@ export function createAuth(env: Env, origin: string) {
         expiresIn: 600, // 10 minutes
         allowedAttempts: 5,
         async sendVerificationOTP({ email, otp }) {
+          const isLocalDev = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+          if (isLocalDev) {
+            console.log(`\n[DEV OTP] ${email} -> ${otp}\n`);
+            return;
+          }
+
           const htmlBody = renderEmailHtml({
             title: 'Your sign-in code',
             bodyParagraphs: [

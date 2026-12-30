@@ -65,7 +65,10 @@ app.post('/api/auth/email-otp/send-verification-otp', async (c) => {
     return jsonError(c, 400, 'VALIDATION_ERROR', 'Enter your email address.');
   }
 
-  const okBot = await verifyTurnstile(c.env.TURNSTILE_SECRET, body.turnstileToken, ip);
+  const isLocalDev = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(c.get('origin'));
+  const okBot = isLocalDev
+    ? true
+    : await verifyTurnstile(c.env.TURNSTILE_SECRET, body.turnstileToken, ip);
   if (!okBot) {
     return jsonError(c, 400, 'BOT_CHECK_FAILED', 'Complete the verification check first.');
   }
