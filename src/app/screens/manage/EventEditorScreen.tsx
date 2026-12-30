@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useLocation } from 'preact-iso';
 import {
   DEFAULT_GROUP_SIZE,
   DEFAULT_HOLD_HOURS,
@@ -11,10 +12,12 @@ import {
 } from '@shared/constants';
 import { findClashes } from '@shared/clashes';
 import {
+  formatDateTime,
   formatLocalDateTimeInput,
   parseLocalDateTimeInput,
 } from '@shared/format';
 import { isMissionAdmin } from '@shared/permissions';
+import { expand } from '@shared/recurrence';
 import type {
   BankAccount,
   ClashSummary,
@@ -55,10 +58,12 @@ const ONE_OFF_TIMEZONES = [
 type SeriesEditScope = 'whole' | 'single' | 'following';
 
 export default function EventEditorScreen({ id }: { id?: string }) {
+  const { route } = useLocation();
   const isNew = !id || id === 'new';
   const { catalogue, categories, profile, refreshCatalogue, showToast } = useApp();
 
   const [loading, setLoading] = useState(!isNew);
+  const [loadedEvent, setLoadedEvent] = useState<ManagedEvent | null>(null);
   const [unitOptions, setUnitOptions] = useState<UnitOption[]>([]);
   const [version, setVersion] = useState<number | undefined>(undefined);
   const [status, setStatus] = useState<ManagedEvent['status']>('draft');
@@ -150,6 +155,7 @@ export default function EventEditorScreen({ id }: { id?: string }) {
             `/api/manage/events/${encodeURIComponent(id)}`,
           );
           const ev = res.event;
+          setLoadedEvent(ev);
           setVersion(ev.version);
           setStatus(ev.status);
           setOriginalIsSeries(ev.recurrence !== null);
@@ -183,7 +189,8 @@ export default function EventEditorScreen({ id }: { id?: string }) {
             setEndMode(ev.recurrence.endMode);
             setUntilDate(ev.recurrence.untilDate ?? '');
             setCount(ev.recurrence.count ?? 12);
-            setTargetOccKey(formatLocalDateTimeInput(ev.startAt));
+            const upcomingOccs = expand(ev, ev.exceptions, Date.now(), Date.now() + 185 * 86400000);
+            setTargetOccKey(upcomingOccs[0]?.occurrenceKey ?? formatLocalDateTimeInput(ev.startAt));
           }
           setRegEnabled(ev.registration.enabled);
           setEligibility(ev.registration.eligibility);
@@ -436,7 +443,7 @@ export default function EventEditorScreen({ id }: { id?: string }) {
         showToast(targetStatus === 'published' ? 'Event saved.' : 'Draft updated.');
       }
       await refreshCatalogue(true);
-      window.location.href = '/manage';
+      route('/manage');
     } catch (err) {
       applyFieldErrorFocus(err);
       setError(err instanceof Error ? err.message : 'Could not save event.');
@@ -471,7 +478,7 @@ export default function EventEditorScreen({ id }: { id?: string }) {
       setOccCancelOpen(false);
       setOccCancelReason('');
       await refreshCatalogue(true);
-      window.location.href = '/manage';
+      route('/manage');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not cancel occurrence.', 'danger');
     }
@@ -485,7 +492,7 @@ export default function EventEditorScreen({ id }: { id?: string }) {
       });
       showToast('Draft deleted.');
       setDeleteOpen(false);
-      window.location.href = '/manage';
+      route('/manage');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not delete draft.', 'danger');
     }
@@ -501,7 +508,7 @@ export default function EventEditorScreen({ id }: { id?: string }) {
       showToast('Event cancelled.');
       setCancelOpen(false);
       await refreshCatalogue(true);
-      window.location.href = '/manage';
+      route('/manage');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not cancel.', 'danger');
     }
@@ -518,11 +525,16 @@ export default function EventEditorScreen({ id }: { id?: string }) {
       showToast(hide ? 'Event hidden.' : 'Event restored.');
       setHideOpen(false);
       await refreshCatalogue(true);
-      window.location.href = '/manage';
+      route('/manage');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not update visibility.', 'danger');
     }
   };
+
+  const upcomingOccurrences = useMemo(() => {
+    if (!loadedEvent || !loadedEvent.recurrence) return [];
+    return expand(loadedEvent, loadedEvent.exceptions, Date.now(), Date.now() + 185 * 86400000);
+  }, [loadedEvent]);
 
   const admin = profile ? isMissionAdmin(profile.assignments, profile.isSuperAdmin) : false;
   const endMsPreview = parseLocalDateTimeInput(endInput) ?? Date.now();
@@ -573,16 +585,31 @@ export default function EventEditorScreen({ id }: { id?: string }) {
                 {seriesScope !== 'whole' && (
                   <Field
                     id="ev-target-occ"
-                    label="Original occurrence start (Africa/Lagos)"
-                    hint="Format: YYYY-MM-DDTHH:MM (for example 2027-01-09T16:00)"
+                    label="Which occurrence date"
+                    hint="Only upcoming occurrences can be changed."
                     required
                   >
-                    <TextInput
-                      id="ev-target-occ"
-                      type="datetime-local"
-                      value={targetOccKey}
-                      onInput={(e) => setTargetOccKey((e.currentTarget as HTMLInputElement).value)}
-                    />
+                    {upcomingOccurrences.length > 0 ? (
+                      <SelectInput
+                        id="ev-target-occ"
+                        value={targetOccKey}
+                        onChange={(e) => setTargetOccKey((e.currentTarget as HTMLSelectElement).value)}
+                      >
+                        {upcomingOccurrences.map((occ) => (
+                          <option key={occ.occurrenceKey} value={occ.occurrenceKey}>
+                            {formatDateTime(occ.startAt, 'Africa/Lagos', !occ.allDay)}
+                            {occ.cancelled ? ' (cancelled)' : ''}
+                          </option>
+                        ))}
+                      </SelectInput>
+                    ) : (
+                      <TextInput
+                        id="ev-target-occ"
+                        type="datetime-local"
+                        value={targetOccKey}
+                        onInput={(e) => setTargetOccKey((e.currentTarget as HTMLInputElement).value)}
+                      />
+                    )}
                   </Field>
                 )}
                 {seriesScope === 'single' && (

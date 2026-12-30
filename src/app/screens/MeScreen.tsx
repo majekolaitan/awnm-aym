@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useLocation } from 'preact-iso';
 import { CONSENT_TEXT_ADULT } from '@shared/constants';
 import { isAnyLeader, isMissionAdmin, roleLabel } from '@shared/permissions';
 import type { NotificationPrefs } from '@shared/types';
@@ -12,6 +13,7 @@ import { ConfirmDialog } from '../components/Sheet';
 import { Banner, ErrorState } from '../components/States';
 
 export function MeScreen() {
+  const { route } = useLocation();
   const { profile, authLoading, units, refreshProfile, signOut, showToast } = useApp();
 
   const [fullName, setFullName] = useState('');
@@ -108,7 +110,7 @@ export function MeScreen() {
       await apiRequest('/api/me', { method: 'DELETE' });
       setDeleteOpen(false);
       await signOut();
-      window.location.href = '/';
+      route('/');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not delete account.', 'danger');
     } finally {
@@ -337,16 +339,25 @@ export function MeScreen() {
           onCancel={() => setDeleteOpen(false)}
           onConfirm={() => void confirmDelete()}
         >
-          {deletePreview && deletePreview.futureRegistrations.length > 0 && (
+          {deletePreview && (deletePreview.futureRegistrations.length > 0 || deletePreview.roleCount > 0) && (
             <div class="stack-2">
-              <strong>Will be cancelled:</strong>
-              <ul>
-                {deletePreview.futureRegistrations.map((r) => (
-                  <li key={r.paymentRef}>
-                    {r.eventTitle} ({r.paymentRef})
-                  </li>
-                ))}
-              </ul>
+              {deletePreview.futureRegistrations.length > 0 && (
+                <>
+                  <strong>Registrations that will be cancelled:</strong>
+                  <ul>
+                    {deletePreview.futureRegistrations.map((r) => (
+                      <li key={r.paymentRef}>
+                        {r.eventTitle} ({r.paymentRef}{r.isGroup ? ', group' : ''})
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {deletePreview.roleCount > 0 && (
+                <p>
+                  <strong>Leadership roles removed:</strong> {deletePreview.roleCount}
+                </p>
+              )}
             </div>
           )}
         </ConfirmDialog>

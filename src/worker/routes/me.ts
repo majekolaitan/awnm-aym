@@ -474,22 +474,61 @@ meRoutes.get('/me/alerts', requireAuth, async (c) => {
     .select({ eventId: submissions.eventId, occKey: submissions.occurrenceKey })
     .from(submissions)
     .where(eq(submissions.userId, authUser.id));
-  const eventDateKeys = userRegs.map((r) => `${r.eventId}:${r.occKey}`);
+  const eventDateKeys = new Set(userRegs.map((r) => `${r.eventId}:${r.occKey}`));
 
-  const rows = await db
+  const followedRows = await db
+    .select({ familyId: follows.familyId })
+    .from(follows)
+    .where(eq(follows.userId, authUser.id));
+  const followedFamilyIds = Array.from(new Set(followedRows.map((f) => f.familyId)));
+  if (followedFamilyIds.length > 0) {
+    const followedEvs = await db
+      .select({ id: events.id })
+      .from(events)
+      .where(inArray(events.familyId, followedFamilyIds));
+    for (const fe of followedEvs) {
+      eventDateKeys.add(`family:${fe.id}`);
+    }
+  }
+  const followedEventIdPrefixes = followedFamilyIds.length > 0
+    ? Array.from(eventDateKeys).filter((k) => k.startsWith('family:')).map((k) => k.slice('family:'.length))
+    : [];
+
+  // Build SQL audience filter so other units' traffic cannot push this member's alerts out
+  const audienceClauses = [
+    and(eq(notifications.audienceType, 'person'), eq(notifications.audienceId, authUser.id)),
+  ];
+  if (feedUnitIds.length > 0) {
+    audienceClauses.push(
+      and(eq(notifications.audienceType, 'unit_feed'), inArray(notifications.audienceId, feedUnitIds)),
+    );
+  }
+  if (leaderUnitIds.length > 0) {
+    audienceClauses.push(
+      and(eq(notifications.audienceType, 'unit_leaders'), inArray(notifications.audienceId, leaderUnitIds)),
+    );
+  }
+  if (isAdmin) {
+    audienceClauses.push(eq(notifications.audienceType, 'mission_admins'));
+  }
+  const regEventDateKeys = Array.from(eventDateKeys).filter((k) => !k.startsWith('family:'));
+  if (regEventDateKeys.length > 0) {
+    audienceClauses.push(
+      and(eq(notifications.audienceType, 'event_date'), inArray(notifications.audienceId, regEventDateKeys)),
+    );
+  }
+  for (const evId of followedEventIdPrefixes) {
+    audienceClauses.push(
+      and(eq(notifications.audienceType, 'event_date'), sql`${notifications.audienceId} LIKE ${`${evId}:%`}`),
+    );
+  }
+
+  const visible = await db
     .select()
     .from(notifications)
+    .where(sql`(${sql.join(audienceClauses, sql` OR `)})`)
     .orderBy(desc(notifications.createdAt))
-    .limit(120);
-
-  const visible = rows.filter((n) => {
-    if (n.audienceType === 'person') return n.audienceId === authUser.id;
-    if (n.audienceType === 'unit_feed') return feedUnitIds.includes(n.audienceId);
-    if (n.audienceType === 'unit_leaders') return leaderUnitIds.includes(n.audienceId);
-    if (n.audienceType === 'mission_admins') return isAdmin;
-    if (n.audienceType === 'event_date') return eventDateKeys.includes(n.audienceId);
-    return false;
-  });
+    .limit(60);
 
   if (c.req.query('markSeen') === '1') {
     await db
@@ -500,7 +539,7 @@ meRoutes.get('/me/alerts', requireAuth, async (c) => {
 
   return c.json({
     unreadCount: visible.filter((n) => n.createdAt > seenAt).length,
-    alerts: visible.slice(0, 60).map((n) => ({
+    alerts: visible.map((n) => ({
       id: n.id,
       type: n.type,
       title: n.title,

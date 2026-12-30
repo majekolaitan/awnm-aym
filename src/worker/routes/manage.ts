@@ -10,9 +10,11 @@ import { findClashes } from '../../shared/clashes';
 import {
   buildCsv,
   formatDateTime,
+  formatLagosDateKey,
   formatNaira,
   formatPhoneForCsv,
   isValidHttpUrl,
+  lagosLocalToUtcMs,
   normalizeNigerianPhone,
   slugify,
 } from '../../shared/format';
@@ -267,7 +269,7 @@ async function notifyOverlapLeaders(
   db: AppDb,
   allUnits: Unit[],
   candidateEv: ReturnType<typeof mapPublicEvent>,
-  origin: string,
+  candidateOccurrenceOnly?: ReturnType<typeof expand>[number],
 ) {
   const existingRows = await db
     .select()
@@ -283,6 +285,7 @@ async function notifyOverlapLeaders(
 
   const clashes = findClashes({
     candidate: candidateEv,
+    candidateOccurrenceOnly,
     existingEvents: existingPub,
     units: allUnits,
     fromMs: Date.now(),
@@ -299,8 +302,8 @@ async function notifyOverlapLeaders(
       audienceId: b.unitId,
       type: 'overlap_notice',
       title: 'Higher-unit event overlaps yours',
-      body: `${candidateEv.title} (${formatDateTime(candidateEv.startAt)}) overlaps ${b.title}. Open Manage to cancel that date if needed.`,
-      link: `${origin ? '' : ''}/manage/events/${b.eventId}`,
+      body: `${candidateEv.title} (${formatDateTime(candidateOccurrenceOnly?.startAt ?? candidateEv.startAt)}) overlaps ${b.title}. Open Manage to cancel that date if needed.`,
+      link: `/manage/events/${b.eventId}`,
     });
   }
 }
@@ -351,15 +354,36 @@ manageRoutes.post('/events', async (c) => {
   if (!contactPhone) {
     return jsonError(c, 400, 'VALIDATION_ERROR', 'Enter a valid contact phone number.');
   }
+  if (!input.recurrence && input.registration.closesAt !== null && input.registration.closesAt > input.endAt) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Registration must close no later than the event end time.');
+  }
+  if (
+    !input.recurrence &&
+    input.registration.opensAt !== null &&
+    input.registration.closesAt !== null &&
+    input.registration.opensAt >= input.registration.closesAt
+  ) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Registration closing time must be after opening time.');
+  }
   const feeKobo = input.registration.feeNaira * 100;
   if (input.registration.enabled && feeKobo > 0 && !input.bank) {
     return jsonError(c, 400, 'VALIDATION_ERROR', 'Add bank account details for a paid event.');
+  }
+  if (!input.recurrence && input.registration.closesAt !== null && input.registration.closesAt > input.endAt) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Registration must close no later than the event end time.');
+  }
+  if (
+    !input.recurrence &&
+    input.registration.opensAt !== null &&
+    input.registration.closesAt !== null &&
+    input.registration.opensAt >= input.registration.closesAt
+  ) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Registration closing time must be after opening time.');
   }
 
   const now = Date.now();
   const familyId = randomId('fam');
   const eventId = randomId('ev');
-  const code = randomCode(6);
   const slug = slugify(input.title);
 
   const holdHours =
@@ -367,13 +391,28 @@ manageRoutes.post('/events', async (c) => {
       ? input.registration.holdHours ?? (input.registration.capacity ? DEFAULT_HOLD_HOURS : null)
       : null;
 
-  await db.insert(eventFamilies).values({
-    id: familyId,
-    code,
-    slug,
-    createdAt: now,
-    updatedAt: now,
-  });
+  let code = randomCode(6);
+  let famInserted = false;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    code = randomCode(6);
+    try {
+      await db.insert(eventFamilies).values({
+        id: familyId,
+        code,
+        slug,
+        createdAt: now,
+        updatedAt: now,
+      });
+      famInserted = true;
+      break;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!msg.includes('UNIQUE constraint failed')) throw err;
+    }
+  }
+  if (!famInserted) {
+    return jsonError(c, 500, 'INTERNAL_ERROR', 'Could not create a unique event link. Try again.');
+  }
 
   await db.insert(events).values({
     id: eventId,
@@ -460,7 +499,7 @@ manageRoutes.post('/events', async (c) => {
       }
       c.executionCtx.waitUntil(
         (async () => {
-          await notifyOverlapLeaders(db, allUnits, pubEv, c.get('origin'));
+          await notifyOverlapLeaders(db, allUnits, pubEv);
           await refreshCatalogue(c.env.CATALOGUE);
           await wakeSender(c.env.SENDER);
         })(),
@@ -524,6 +563,17 @@ manageRoutes.put('/events/:id', async (c) => {
   const contactPhone = normalizeNigerianPhone(input.contactPhone);
   if (!contactPhone) {
     return jsonError(c, 400, 'VALIDATION_ERROR', 'Enter a valid contact phone number.');
+  }
+  if (!input.recurrence && input.registration.closesAt !== null && input.registration.closesAt > input.endAt) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Registration must close no later than the event end time.');
+  }
+  if (
+    !input.recurrence &&
+    input.registration.opensAt !== null &&
+    input.registration.closesAt !== null &&
+    input.registration.opensAt >= input.registration.closesAt
+  ) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Registration closing time must be after opening time.');
   }
 
   const now = Date.now();
@@ -605,6 +655,14 @@ manageRoutes.put('/events/:id', async (c) => {
       targetType: 'event',
       targetId: id,
       details: `Bank account updated on ${input.title}`,
+    });
+    await createNotification(db, {
+      audienceType: 'mission_admins',
+      audienceId: 'all',
+      type: 'bank_changed',
+      title: 'Event bank account updated',
+      body: `${user.name} updated the bank account on "${input.title}" (${unit.name}).`,
+      link: `/manage/events/${id}`,
     });
     const unpaid = await db
       .select()
@@ -713,7 +771,7 @@ manageRoutes.put('/events/:id', async (c) => {
         const updatedRow = await db.select().from(events).where(eq(events.id, id)).get();
         if (updatedRow) {
           const pubEv = mapPublicEvent(updatedRow, fam, []);
-          await notifyOverlapLeaders(db, allUnits, pubEv, c.get('origin'));
+          await notifyOverlapLeaders(db, allUnits, pubEv);
         }
       }
       await refreshCatalogue(c.env.CATALOGUE);
@@ -873,6 +931,21 @@ manageRoutes.put('/events/:id/exceptions', async (c) => {
   }
   const input = parsed.output;
   const now = Date.now();
+
+  // Past occurrences cannot be changed (Spec §6)
+  const occMatch = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(input.occurrenceKey);
+  if (occMatch) {
+    const occStartMs = lagosLocalToUtcMs(
+      Number(occMatch[1]),
+      Number(occMatch[2]),
+      Number(occMatch[3]),
+      Number(occMatch[4]),
+      Number(occMatch[5]),
+    );
+    if (occStartMs < now) {
+      return jsonError(c, 409, 'CONFLICT', 'Past occurrences cannot be changed.');
+    }
+  }
 
   await db
     .insert(exceptions)
@@ -1049,7 +1122,39 @@ manageRoutes.put('/events/:id/exceptions', async (c) => {
     (async () => {
       if (!input.cancelled && input.startAt !== null && fam) {
         const pubEv = mapPublicEvent(existing, fam, []);
-        await notifyOverlapLeaders(db, allUnits, pubEv, c.get('origin'));
+        const movedOcc = {
+          eventId: pubEv.id,
+          familyId: pubEv.familyId,
+          code: pubEv.code,
+          slug: pubEv.slug,
+          unitId: pubEv.unitId,
+          categoryId: pubEv.categoryId,
+          occurrenceKey: input.occurrenceKey,
+          originalDate: input.occurrenceKey.slice(0, 10),
+          date: formatLagosDateKey(input.startAt),
+          startAt: input.startAt,
+          endAt: input.endAt ?? input.startAt + Math.max(60000, existing.endAt - existing.startAt),
+          allDay: input.allDay ?? existing.allDay,
+          timezone: pubEv.timezone,
+          title: input.title ?? pubEv.title,
+          description: input.description ?? pubEv.description,
+          venue: input.venue ?? pubEv.venue,
+          street: input.street ?? pubEv.street,
+          town: input.town ?? pubEv.town,
+          state: input.state ?? pubEv.state,
+          onlineOnly: input.onlineOnly ?? pubEv.onlineOnly,
+          onlineLink: input.onlineLink ?? pubEv.onlineLink,
+          contactName: pubEv.contactName,
+          contactPhone: pubEv.contactPhone,
+          flyerKey: pubEv.flyerKey,
+          status: pubEv.status,
+          cancelled: false,
+          cancelledReason: null,
+          isSeries: true,
+          hasException: true,
+          registration: pubEv.registration,
+        };
+        await notifyOverlapLeaders(db, allUnits, pubEv, movedOcc);
       }
       await refreshCatalogue(c.env.CATALOGUE);
       await wakeSender(c.env.SENDER);
@@ -1092,6 +1197,76 @@ manageRoutes.post('/events/:id/split', async (c) => {
   }
   const input = parsed.output;
   const now = Date.now();
+  const fam = await db.select().from(eventFamilies).where(eq(eventFamilies.id, existing.familyId)).get();
+  if (!fam) return jsonError(c, 404, 'NOT_FOUND', 'Event family not found.');
+
+  // On the first occurrence, "This and following" edits the whole series (Spec §6)
+  const firstDateKey = formatLagosDateKey(existing.startAt);
+  if (splitDate <= firstDateKey) {
+    const contactPhone = normalizeNigerianPhone(input.contactPhone) ?? existing.contactPhone;
+    const feeKobo = input.registration.feeNaira * 100;
+    await db
+      .update(events)
+      .set({
+        title: input.title,
+        categoryId: input.categoryId,
+        description: input.description,
+        startAt: input.startAt,
+        endAt: input.endAt,
+        allDay: input.allDay,
+        timezone: 'Africa/Lagos',
+        onlineOnly: input.onlineOnly,
+        venue: input.onlineOnly ? '' : input.venue,
+        street: input.onlineOnly ? '' : input.street,
+        town: input.onlineOnly ? '' : input.town,
+        state: input.state,
+        onlineLink: input.onlineLink,
+        contactName: input.contactName,
+        contactPhone,
+        flyerKey: input.flyerKey,
+        recurrenceJson: JSON.stringify(input.recurrence),
+        remindersJson: JSON.stringify(input.reminders),
+        regEnabled: input.registration.enabled,
+        regEligibility: input.registration.eligibility,
+        regCapacity: input.registration.capacity,
+        regOpensAt: input.registration.opensAt,
+        regClosesAt: input.registration.closesAt,
+        regSeriesOpensDays: input.registration.seriesOpensDaysBefore,
+        regFeeKobo: feeKobo,
+        regHoldHours: feeKobo > 0 ? input.registration.holdHours : null,
+        regGroupEnabled: input.registration.groupEnabled,
+        regGroupMaxSize: input.registration.groupMaxSize,
+        bankName: input.bank?.bankName ?? null,
+        bankAccountName: input.bank?.accountName ?? null,
+        bankAccountNumber: input.bank?.accountNumber ?? null,
+        version: existing.version + 1,
+        updatedAt: now,
+      })
+      .where(eq(events.id, id));
+
+    if (rawBody.clashOverride) {
+      await writeAudit(db, {
+        actorUserId: user.id,
+        actorLabel: user.email,
+        action: 'clash_override',
+        targetType: 'event',
+        targetId: id,
+        details: `Updated whole series from first occurrence (${splitDate}) with clash warning acknowledged`,
+      });
+    }
+
+    c.executionCtx.waitUntil(
+      (async () => {
+        const updatedRow = await db.select().from(events).where(eq(events.id, id)).get();
+        if (updatedRow) {
+          await notifyOverlapLeaders(db, allUnits, mapPublicEvent(updatedRow, fam, []));
+        }
+        await refreshCatalogue(c.env.CATALOGUE);
+        await wakeSender(c.env.SENDER);
+      })(),
+    );
+    return c.json({ ok: true, editedWholeSeries: true });
+  }
 
   // Block removing future dates that have live registrations
   const futureLive = await db
@@ -1106,9 +1281,6 @@ manageRoutes.post('/events/:id/split', async (c) => {
     );
 
   const newEventId = randomId('ev');
-  const fam = await db.select().from(eventFamilies).where(eq(eventFamilies.id, existing.familyId)).get();
-  if (!fam) return jsonError(c, 404, 'NOT_FOUND', 'Event family not found.');
-
   const candidatePub = mapPublicEvent(
     {
       ...existing,
@@ -1121,8 +1293,36 @@ manageRoutes.post('/events/:id/split', async (c) => {
     fam,
     [],
   );
-  const newOccs = expand(candidatePub, [], input.startAt - 86400000, input.startAt + 185 * 86400000);
-  const newDates = new Map(newOccs.map((o) => [o.originalDate, o.occurrenceKey]));
+
+  // Expand across chunked 185-day windows up to the furthest live registration / exception (max 2 years)
+  const oldExcs = await db.select().from(exceptions).where(eq(exceptions.eventId, id));
+  let maxTargetMs = input.startAt + 185 * 86400000;
+  for (const r of futureLive) {
+    const dk = r.occurrenceKey.slice(0, 10);
+    const parsedMs = Date.parse(`${dk}T00:00:00Z`);
+    if (!Number.isNaN(parsedMs) && parsedMs + 7 * 86400000 > maxTargetMs) {
+      maxTargetMs = Math.min(input.startAt + 730 * 86400000, parsedMs + 7 * 86400000);
+    }
+  }
+  for (const ex of oldExcs) {
+    const dk = ex.occurrenceKey.slice(0, 10);
+    if (dk < splitDate) continue;
+    const parsedMs = Date.parse(`${dk}T00:00:00Z`);
+    if (!Number.isNaN(parsedMs) && parsedMs + 7 * 86400000 > maxTargetMs) {
+      maxTargetMs = Math.min(input.startAt + 730 * 86400000, parsedMs + 7 * 86400000);
+    }
+  }
+
+  const newDates = new Map<string, string>();
+  let cursor = input.startAt - 86400000;
+  while (cursor < maxTargetMs) {
+    const windowEnd = Math.min(maxTargetMs, cursor + 185 * 86400000);
+    const chunk = expand(candidatePub, [], cursor, windowEnd);
+    for (const o of chunk) {
+      newDates.set(o.originalDate, o.occurrenceKey);
+    }
+    cursor = windowEnd;
+  }
 
   for (const r of futureLive) {
     const dKey = r.occurrenceKey.slice(0, 10);
@@ -1204,7 +1404,6 @@ manageRoutes.post('/events/:id/split', async (c) => {
       );
   }
 
-  const oldExcs = await db.select().from(exceptions).where(eq(exceptions.eventId, id));
   for (const ex of oldExcs) {
     const dKey = ex.occurrenceKey.slice(0, 10);
     if (dKey >= splitDate && newDates.has(dKey)) {
@@ -1230,7 +1429,7 @@ manageRoutes.post('/events/:id/split', async (c) => {
 
   c.executionCtx.waitUntil(
     (async () => {
-      await notifyOverlapLeaders(db, allUnits, candidatePub, c.get('origin'));
+      await notifyOverlapLeaders(db, allUnits, candidatePub);
       await refreshCatalogue(c.env.CATALOGUE);
       await wakeSender(c.env.SENDER);
     })(),

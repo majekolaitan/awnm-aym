@@ -45,8 +45,9 @@ export async function runRetentionSweep(db: AppDb, kv: KVNamespace, nowMs: numbe
   const auditCutoff = nowMs - AUDIT_RETENTION_DAYS * MS_PER_DAY;
   await db.delete(auditLog).where(lt(auditLog.createdAt, auditCutoff));
 
-  // 4. Anonymise attendee & guardian details 12 months after event ends
+  // 4. Anonymise attendee & guardian details 12 months after event (or recurring occurrence) ends
   const anonCutoff = nowMs - ATTENDEE_ANONYMISE_DAYS * MS_PER_DAY;
+  const anonCutoffDate = new Date(anonCutoff).toISOString().slice(0, 10);
   await db.run(
     sql`UPDATE attendees
         SET name = 'Anonymised',
@@ -60,20 +61,24 @@ export async function runRetentionSweep(db: AppDb, kv: KVNamespace, nowMs: numbe
           AND submission_id IN (
             SELECT s.id FROM submissions s
             JOIN events e ON e.id = s.event_id
-            WHERE e.recurrence_json IS NULL AND e.end_at < ${anonCutoff}
+            WHERE (e.recurrence_json IS NULL AND e.end_at < ${anonCutoff})
+               OR (e.recurrence_json IS NOT NULL AND substr(s.occurrence_key, 1, 10) < ${anonCutoffDate})
           )`,
   );
 
-  // 5. Delete flyers of non-recurring events ended more than 12 months ago
+  // 5. Delete flyers of non-recurring events or ended recurring series more than 12 months ago
   const flyerCutoff = nowMs - FLYER_RETENTION_DAYS * MS_PER_DAY;
+  const flyerCutoffDate = new Date(flyerCutoff).toISOString().slice(0, 10);
   const oldFlyerEvents = await db
     .select({ id: events.id, flyerKey: events.flyerKey })
     .from(events)
     .where(
       and(
         isNotNull(events.flyerKey),
-        sql`${events.recurrenceJson} IS NULL`,
-        lt(events.endAt, flyerCutoff),
+        sql`(
+          (${events.recurrenceJson} IS NULL AND ${events.endAt} < ${flyerCutoff})
+          OR (${events.recurrenceJson} IS NOT NULL AND ${events.seriesEndDate} IS NOT NULL AND ${events.seriesEndDate} < ${flyerCutoffDate})
+        )`,
       ),
     )
     .limit(10);

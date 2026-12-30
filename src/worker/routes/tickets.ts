@@ -266,20 +266,26 @@ ticketRoutes.post('/tickets/:token/proof', async (c) => {
 
   let receiptKey = sub.receiptKey;
   let receiptContentType = sub.receiptContentType;
+  let warning: string | null = null;
 
   if (hasFile) {
     const bytes = new Uint8Array(await fileEntry.arrayBuffer());
     const stored = await storeReceipt(c.env.FILES, db, bytes, ev.endAt);
     if (!stored.ok) {
-      return jsonError(
-        c,
-        stored.code === 'STORAGE_FULL' ? 503 : 400,
-        stored.code === 'STORAGE_FULL' ? 'STORAGE_FULL' : 'VALIDATION_ERROR',
-        stored.message,
-      );
+      if (stored.code === 'STORAGE_FULL' && meta.output.txRef) {
+        warning = 'File storage is full, so only your transaction reference was saved.';
+      } else {
+        return jsonError(
+          c,
+          stored.code === 'STORAGE_FULL' ? 503 : 400,
+          stored.code === 'STORAGE_FULL' ? 'STORAGE_FULL' : 'VALIDATION_ERROR',
+          stored.message,
+        );
+      }
+    } else {
+      receiptKey = stored.key;
+      receiptContentType = stored.contentType;
     }
-    receiptKey = stored.key;
-    receiptContentType = stored.contentType;
   }
 
   await db
@@ -316,7 +322,38 @@ ticketRoutes.post('/tickets/:token/proof', async (c) => {
   });
   c.executionCtx.waitUntil(wakeSender(c.env.SENDER));
 
-  return c.json({ ok: true, status: 'proof_submitted' });
+  return c.json({ ok: true, status: 'proof_submitted', ...(warning ? { warning } : {}) });
+});
+
+// Download own uploaded receipt (submitter with proof or manage token only; view QR token rejected)
+ticketRoutes.get('/tickets/:token/receipt', async (c) => {
+  const token = c.req.param('token');
+  const verified = await verifyToken(token, c.env.TOKEN_SECRET, ['proof', 'manage']);
+  if (!verified) {
+    return jsonError(c, 403, 'FORBIDDEN', 'This link cannot open payment receipts.');
+  }
+
+  const db = c.get('db');
+  const sub = await db.select().from(submissions).where(eq(submissions.id, verified.sid)).get();
+  if (!sub || !sub.receiptKey) {
+    return jsonError(c, 404, 'NOT_FOUND', 'Receipt not found.');
+  }
+
+  const obj = await c.env.FILES.get(sub.receiptKey, { type: 'arrayBuffer' });
+  if (!obj) {
+    return jsonError(c, 404, 'NOT_FOUND', 'Receipt file is no longer available.');
+  }
+
+  const ext = sub.receiptContentType === 'application/pdf' ? 'pdf' : 'jpg';
+  return new Response(obj, {
+    status: 200,
+    headers: {
+      'Content-Type': sub.receiptContentType || 'application/octet-stream',
+      'Content-Disposition': `attachment; filename="receipt-${sub.paymentRef}.${ext}"`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'private, no-store',
+    },
+  });
 });
 
 // Cancel registration (manage token only, before event starts)

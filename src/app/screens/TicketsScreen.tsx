@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { useLocation } from 'preact-iso';
 import type { TicketSummary } from '@shared/types';
 import { useApp } from '../context';
 import { apiRequest } from '../lib/api';
@@ -9,6 +10,7 @@ import { EmptyState, ListSkeleton } from '../components/States';
 import { TicketCard } from '../components/TicketCard';
 
 export function TicketsScreen() {
+  const { route } = useLocation();
   const { profile } = useApp();
   const [tickets, setTickets] = useState<TicketSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -58,9 +60,7 @@ export function TicketsScreen() {
             icon="ticket"
             message="No tickets saved on this device yet."
             actionLabel="Find my ticket"
-            onAction={() => {
-              window.location.href = '/find-ticket';
-            }}
+            onAction={() => route('/find-ticket')}
           />
         ) : (
           tickets.map((t) => (

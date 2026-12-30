@@ -353,15 +353,21 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
               {formatNaira(event.registration.feeKobo)}
             </div>
             <div class={styles.regMeta}>
+              {event.registration.eligibility === 'public'
+                ? 'Open to everyone'
+                : event.registration.eligibility === 'members'
+                  ? 'Members only'
+                  : 'Leaders only'}
               {availability
                 ? !availability.isOpen
-                  ? availability.closedReason || 'Registration closed'
+                  ? ` · ${availability.closedReason || 'Closed'}`
                   : availability.placesLeft !== null
-                    ? `${availability.placesLeft} places left`
-                    : 'Open places'
-                : event.registration.eligibility === 'public'
-                  ? 'Open to everyone'
-                  : `${event.registration.eligibility} only`}
+                    ? ` · ${availability.placesLeft} places left`
+                    : ' · Unlimited places'
+                : ''}
+              {availability?.isOpen && availability.closesAt
+                ? ` · Closes ${formatDateTime(availability.closesAt)}`
+                : ''}
             </div>
           </div>
           {availability && !availability.isOpen ? (

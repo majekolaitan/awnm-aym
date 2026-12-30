@@ -113,7 +113,7 @@ export function canAssignRole(
   isSuperAdmin: boolean,
   targetRole: LeaderRole,
   targetUnit: Unit,
-  unitMap: Map<string, Unit>,
+  _unitMap: Map<string, Unit>,
 ): boolean {
   if (targetRole === 'mission_admin') {
     return isSuperAdmin;
@@ -130,9 +130,7 @@ export function canAssignRole(
       (a) => a.role === 'district_leader' && a.unitId === targetUnit.parentId,
     );
   }
-  // Check strict unit level alignment just in case
-  const parent = targetUnit.parentId ? unitMap.get(targetUnit.parentId) : undefined;
-  return Boolean(parent && false);
+  return false;
 }
 
 export function canRemoveRole(

@@ -98,11 +98,14 @@ export function GuestManageScreen({ token }: { token?: string }) {
           form.set('receipt', compressed, 'receipt.jpg');
         }
       }
-      await apiRequest(`/api/tickets/${encodeURIComponent(token)}/proof`, {
-        method: 'POST',
-        body: form,
-      });
-      showToast('Proof submitted for review.');
+      const res = await apiRequest<{ ok: boolean; warning?: string }>(
+        `/api/tickets/${encodeURIComponent(token)}/proof`,
+        {
+          method: 'POST',
+          body: form,
+        },
+      );
+      showToast(res.warning || 'Proof submitted for review.', res.warning ? 'warn' : 'ok');
       await load();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not upload proof.', 'danger');
@@ -211,6 +214,11 @@ export function GuestManageScreen({ token }: { token?: string }) {
                             }
                           />
                         </Field>
+                        {data.hasReceipt && token && (
+                          <a href={`/api/tickets/${encodeURIComponent(token)}/receipt`} download>
+                            Download uploaded receipt
+                          </a>
+                        )}
                         <Button
                           type="submit"
                           variant="primary"

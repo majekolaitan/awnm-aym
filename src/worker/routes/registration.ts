@@ -354,103 +354,133 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
 
   const submissionId = randomId('sub');
   const isGroup = input.mode === 'group';
-  const paymentRef = isGroup ? makeGroupRef(eventYear) : normalizedAttendees[0]!.number;
-
-  // Atomic D1 batch() enforcing capacity without interactive transactions
   const capacity = evPub.registration.capacity;
   const groupCount = normalizedAttendees.length;
-  const attendeesPayloadJson = JSON.stringify(
-    normalizedAttendees.map((a) => ({
-      id: a.id,
+
+  // Atomic D1 batch() enforcing capacity without interactive transactions;
+  // retry with fresh codes if a random registration number or payment ref collides.
+  const MAX_CODE_ATTEMPTS = 5;
+  let paymentRef = '';
+  let inserted = false;
+
+  for (let attempt = 0; attempt < MAX_CODE_ATTEMPTS; attempt++) {
+    if (attempt > 0) {
+      for (const att of normalizedAttendees) {
+        att.number = makeRegistrationNumber(eventYear);
+      }
+    }
+    paymentRef = isGroup ? makeGroupRef(eventYear) : normalizedAttendees[0]!.number;
+
+    const attendeesPayloadJson = JSON.stringify(
+      normalizedAttendees.map((a) => ({
+        id: a.id,
+        submissionId,
+        number: a.number,
+        name: a.name,
+        normalisedName: a.normalisedName,
+        gender: a.gender,
+        ageGroup: a.ageGroup,
+        under18: a.under18 ? 1 : 0,
+        phone: a.phone,
+        guardianName: a.guardianName,
+        guardianPhone: a.guardianPhone,
+        guardianConsentedAt: a.guardianConsentedAt,
+        now,
+      })),
+    );
+
+    const insertSubmissionStmt = c.env.DB.prepare(
+      `INSERT INTO submissions (
+         id, event_id, occurrence_key, user_id, idempotency_key, payment_ref,
+         is_group, email, phone, church_label, status, fee_kobo, total_due_kobo,
+         hold_expires_at, consent_version, consented_at, group_consent_at, created_at, updated_at
+       )
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE (? IS NULL OR (
+         SELECT COUNT(*) FROM attendees a
+         JOIN submissions s ON s.id = a.submission_id
+         WHERE s.event_id = ?
+           AND s.occurrence_key = ?
+           AND a.cancelled_at IS NULL
+           AND (
+             s.status IN ('confirmed', 'proof_submitted')
+             OR (s.status = 'pending_payment' AND (s.hold_expires_at IS NULL OR s.hold_expires_at > ?))
+           )
+       ) + ? <= ?)`,
+    ).bind(
       submissionId,
-      number: a.number,
-      name: a.name,
-      normalisedName: a.normalisedName,
-      gender: a.gender,
-      ageGroup: a.ageGroup,
-      under18: a.under18 ? 1 : 0,
-      phone: a.phone,
-      guardianName: a.guardianName,
-      guardianPhone: a.guardianPhone,
-      guardianConsentedAt: a.guardianConsentedAt,
+      evPub.id,
+      occKey,
+      user?.id ?? null,
+      idempotencyKey,
+      paymentRef,
+      isGroup ? 1 : 0,
+      contactEmail ?? user?.email ?? null,
+      contactPhone,
+      input.churchLabel ?? null,
+      status,
+      feeKobo,
+      totalDueKobo,
+      holdExpiresAt,
+      CONSENT_VERSION,
       now,
-    })),
-  );
+      isGroup ? now : null,
+      now,
+      now,
+      capacity,
+      evPub.id,
+      occKey,
+      now,
+      groupCount,
+      capacity,
+    );
 
-  const insertSubmissionStmt = c.env.DB.prepare(
-    `INSERT INTO submissions (
-       id, event_id, occurrence_key, user_id, idempotency_key, payment_ref,
-       is_group, email, phone, church_label, status, fee_kobo, total_due_kobo,
-       hold_expires_at, consent_version, consented_at, group_consent_at, created_at, updated_at
-     )
-     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-     WHERE (? IS NULL OR (
-       SELECT COUNT(*) FROM attendees a
-       JOIN submissions s ON s.id = a.submission_id
-       WHERE s.event_id = ?
-         AND s.occurrence_key = ?
-         AND a.cancelled_at IS NULL
-         AND (
-           s.status IN ('confirmed', 'proof_submitted')
-           OR (s.status = 'pending_payment' AND (s.hold_expires_at IS NULL OR s.hold_expires_at > ?))
-         )
-     ) + ? <= ?)`,
-  ).bind(
-    submissionId,
-    evPub.id,
-    occKey,
-    user?.id ?? null,
-    idempotencyKey,
-    paymentRef,
-    isGroup ? 1 : 0,
-    contactEmail ?? user?.email ?? null,
-    contactPhone,
-    input.churchLabel ?? null,
-    status,
-    feeKobo,
-    totalDueKobo,
-    holdExpiresAt,
-    CONSENT_VERSION,
-    now,
-    isGroup ? now : null,
-    now,
-    now,
-    capacity,
-    evPub.id,
-    occKey,
-    now,
-    groupCount,
-    capacity,
-  );
+    const insertAttendeesStmt = c.env.DB.prepare(
+      `INSERT INTO attendees (
+         id, submission_id, number, name, normalised_name, gender, age_group,
+         under_18, phone, guardian_name, guardian_phone, guardian_consented_at,
+         created_at, updated_at
+       )
+       SELECT
+         json_extract(value, '$.id'),
+         json_extract(value, '$.submissionId'),
+         json_extract(value, '$.number'),
+         json_extract(value, '$.name'),
+         json_extract(value, '$.normalisedName'),
+         json_extract(value, '$.gender'),
+         json_extract(value, '$.ageGroup'),
+         json_extract(value, '$.under18'),
+         json_extract(value, '$.phone'),
+         json_extract(value, '$.guardianName'),
+         json_extract(value, '$.guardianPhone'),
+         json_extract(value, '$.guardianConsentedAt'),
+         json_extract(value, '$.now'),
+         json_extract(value, '$.now')
+       FROM json_each(?)
+       WHERE EXISTS (SELECT 1 FROM submissions WHERE id = ?)`,
+    ).bind(attendeesPayloadJson, submissionId);
 
-  const insertAttendeesStmt = c.env.DB.prepare(
-    `INSERT INTO attendees (
-       id, submission_id, number, name, normalised_name, gender, age_group,
-       under_18, phone, guardian_name, guardian_phone, guardian_consented_at,
-       created_at, updated_at
-     )
-     SELECT
-       json_extract(value, '$.id'),
-       json_extract(value, '$.submissionId'),
-       json_extract(value, '$.number'),
-       json_extract(value, '$.name'),
-       json_extract(value, '$.normalisedName'),
-       json_extract(value, '$.gender'),
-       json_extract(value, '$.ageGroup'),
-       json_extract(value, '$.under18'),
-       json_extract(value, '$.phone'),
-       json_extract(value, '$.guardianName'),
-       json_extract(value, '$.guardianPhone'),
-       json_extract(value, '$.guardianConsentedAt'),
-       json_extract(value, '$.now'),
-       json_extract(value, '$.now')
-     FROM json_each(?)
-     WHERE EXISTS (SELECT 1 FROM submissions WHERE id = ?)`,
-  ).bind(attendeesPayloadJson, submissionId);
+    try {
+      const [subResult] = await c.env.DB.batch([insertSubmissionStmt, insertAttendeesStmt]);
+      if (!subResult?.meta?.changes || subResult.meta.changes === 0) {
+        return jsonError(c, 409, 'EVENT_FULL', 'This event is full. No registration was made.');
+      }
+      inserted = true;
+      break;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      const isCodeCollision =
+        msg.includes('UNIQUE constraint failed') &&
+        (msg.includes('payment_ref') || msg.includes('attendees.number'));
+      if (isCodeCollision && attempt < MAX_CODE_ATTEMPTS - 1) {
+        continue;
+      }
+      throw err;
+    }
+  }
 
-  const [subResult] = await c.env.DB.batch([insertSubmissionStmt, insertAttendeesStmt]);
-  if (!subResult?.meta?.changes || subResult.meta.changes === 0) {
-    return jsonError(c, 409, 'EVENT_FULL', 'This event is full. No registration was made.');
+  if (!inserted) {
+    return jsonError(c, 500, 'INTERNAL_ERROR', 'Could not generate a unique registration number. Try again.');
   }
 
   const exp = tokenExpirySeconds(occEnd);

@@ -193,6 +193,9 @@ export class SenderDO extends DurableObject<Env> {
 
   private async createDueReminders(db: AppDb, now: number): Promise<void> {
     const windowEnd = now + 8 * MS_PER_DAY;
+    const pageSize = 50;
+    const savedOffset = (await this.ctx.storage.get<number>('reminderScanOffset')) ?? 0;
+
     const activeEvents = await db
       .select()
       .from(events)
@@ -205,9 +208,18 @@ export class SenderDO extends DurableObject<Env> {
           ),
         ),
       )
-      .limit(100);
+      .orderBy(asc(events.id))
+      .limit(pageSize)
+      .offset(savedOffset);
 
-    if (activeEvents.length === 0) return;
+    if (activeEvents.length === 0) {
+      if (savedOffset > 0) await this.ctx.storage.put('reminderScanOffset', 0);
+      return;
+    }
+
+    const nextOffset = activeEvents.length === pageSize ? savedOffset + pageSize : 0;
+    await this.ctx.storage.put('reminderScanOffset', nextOffset);
+
     const related = await loadEventsWithFamiliesAndExceptions(db, activeEvents);
 
     for (const row of activeEvents) {

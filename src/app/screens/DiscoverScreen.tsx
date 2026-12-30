@@ -39,7 +39,7 @@ function chipLabel(base: string, items: string[], resolveName?: (v: string) => s
 }
 
 export function DiscoverScreen() {
-  const { catalogue, units, categories, catalogueLoading } = useApp();
+  const { catalogue, units, categories, catalogueLoading, catalogueError, refreshCatalogue } = useApp();
   const [filters, setFilters] = useState<DiscoverFilters>(EMPTY_DISCOVER_FILTERS);
   const [sheet, setSheet] = useState<FilterSheetType>(null);
   const [olderPast, setOlderPast] = useState<PublicEvent[]>([]);
@@ -211,6 +211,10 @@ export function DiscoverScreen() {
       {catalogueLoading && !catalogue ? (
         <div class="container-reading">
           <ListSkeleton count={5} />
+        </div>
+      ) : catalogueError && !catalogue ? (
+        <div class="container-reading">
+          <ErrorState message={catalogueError} onRetry={() => void refreshCatalogue(true)} />
         </div>
       ) : results.length === 0 ? (
         <EmptyState

@@ -117,16 +117,38 @@ export async function downloadTicketAsImage(
   ctx.fillStyle = '#F5B82E';
   ctx.fillRect(40, 56, width - 80, 6);
 
-  // Title & details
+  // Title & details (wrap long titles across up to 2 lines)
   ctx.fillStyle = '#131A2A';
   ctx.font = 'bold 34px system-ui, -apple-system, sans-serif';
-  ctx.fillText(ticket.eventTitle.slice(0, 32), 80, 130);
+  const maxTextWidth = width - 160;
+  const words = ticket.eventTitle.split(/\s+/);
+  const titleLines: string[] = [];
+  let line = '';
+  for (const word of words) {
+    const test = line ? `${line} ${word}` : word;
+    if (ctx.measureText(test).width > maxTextWidth && line) {
+      titleLines.push(line);
+      line = word;
+      if (titleLines.length === 1) break;
+    } else {
+      line = test;
+    }
+  }
+  if (line) {
+    const remaining = words.slice(titleLines.join(' ').split(/\s+/).filter(Boolean).length).join(' ');
+    titleLines.push(titleLines.length === 1 && remaining.length > 34 ? `${remaining.slice(0, 33)}…` : line);
+  }
+  let y = 126;
+  for (const tl of titleLines) {
+    ctx.fillText(tl, 80, y);
+    y += 40;
+  }
 
   ctx.fillStyle = '#4A5468';
   ctx.font = '24px system-ui, -apple-system, sans-serif';
-  ctx.fillText(formatDateTime(ticket.startAt, 'Africa/Lagos', !ticket.allDay), 80, 178);
-  ctx.fillText(ticket.venue || ticket.town || 'Online', 80, 214);
-  ctx.fillText(ticket.unitName, 80, 250);
+  ctx.fillText(formatDateTime(ticket.startAt, 'Africa/Lagos', !ticket.allDay), 80, y + 12);
+  ctx.fillText(ticket.venue || ticket.town || 'Online', 80, y + 48);
+  ctx.fillText(ticket.unitName, 80, y + 84);
 
   // Tear line
   ctx.strokeStyle = '#D5DBE7';

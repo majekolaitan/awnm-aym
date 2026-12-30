@@ -1,32 +1,39 @@
 import { useEffect, useState } from 'preact/hooks';
+import { useLocation } from 'preact-iso';
 import { formatDateTime } from '@shared/format';
 import type { AlertItem } from '@shared/types';
 import { useApp } from '../context';
 import { apiRequest } from '../lib/api';
 import { AppHeader } from '../components/Nav';
-import { EmptyState, ListSkeleton } from '../components/States';
+import { EmptyState, ErrorState, ListSkeleton } from '../components/States';
 
 export function AlertsScreen() {
+  const { route } = useLocation();
   const { profile, refreshUnreadAlerts } = useApp();
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const load = async () => {
     if (!profile) {
       setLoading(false);
       return;
     }
-    void (async () => {
-      try {
-        const res = await apiRequest<{ alerts: AlertItem[] }>('/api/me/alerts?markSeen=1');
-        setAlerts(res.alerts);
-        await refreshUnreadAlerts();
-      } catch {
-        // leave empty
-      } finally {
-        setLoading(false);
-      }
-    })();
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await apiRequest<{ alerts: AlertItem[] }>('/api/me/alerts?markSeen=1');
+      setAlerts(res.alerts);
+      await refreshUnreadAlerts();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load alerts. Try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
   }, [profile]);
 
   return (
@@ -38,12 +45,12 @@ export function AlertsScreen() {
             icon="bell"
             message="Sign in to view your in-app alerts."
             actionLabel="Sign in"
-            onAction={() => {
-              window.location.href = '/sign-in';
-            }}
+            onAction={() => route('/sign-in')}
           />
         ) : loading ? (
           <ListSkeleton count={4} />
+        ) : error ? (
+          <ErrorState message={error} onRetry={() => void load()} />
         ) : alerts.length === 0 ? (
           <EmptyState icon="bell" message="You have no alerts yet." />
         ) : (

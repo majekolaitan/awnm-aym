@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { useLocation } from 'preact-iso';
 import { formatDateTime } from '@shared/format';
 import { isMissionAdmin } from '@shared/permissions';
 import type { BankAccount, ManagedEvent } from '@shared/types';
@@ -25,6 +26,7 @@ interface OverviewRes {
 }
 
 export default function ManageHomeScreen() {
+  const { route } = useLocation();
   const { profile, showToast } = useApp();
   const [data, setData] = useState<OverviewRes | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -119,9 +121,7 @@ export default function ManageHomeScreen() {
                   icon="calendar"
                   message="No events yet for your units."
                   actionLabel="Create event"
-                  onAction={() => {
-                    window.location.href = '/manage/events/new';
-                  }}
+                  onAction={() => route('/manage/events/new')}
                 />
               ) : (
                 data.events.map((ev) => (

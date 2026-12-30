@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { useLocation } from 'preact-iso';
 import { useApp } from '../context';
 import { apiRequest, getPublicConfig } from '../lib/api';
 import { isInAppBrowser } from '../lib/auth';
@@ -21,6 +22,7 @@ function GoogleLogo() {
 }
 
 export function SignInScreen() {
+  const { route } = useLocation();
   const { profile, refreshProfile, showToast } = useApp();
   const [googleEnabled, setGoogleEnabled] = useState(true);
   const [inApp] = useState(() => isInAppBrowser());
@@ -57,13 +59,13 @@ export function SignInScreen() {
           });
           await refreshProfile();
           showToast('Leadership invitation accepted.');
-          window.location.href = '/manage';
+          route('/manage');
         } catch (err) {
           showToast(err instanceof Error ? err.message : 'Could not accept invitation.', 'danger');
         }
       })();
     } else if (profile) {
-      window.location.href = profile.profileComplete ? '/me' : '/me?setup=1';
+      route(profile.profileComplete ? '/me' : '/me?setup=1');
     }
   }, [profile]);
 
@@ -164,7 +166,24 @@ export function SignInScreen() {
         </div>
 
         {inApp && (
-          <Banner tone="warn" icon="alertTriangle">
+          <Banner
+            tone="warn"
+            icon="alertTriangle"
+            action={
+              <Button
+                variant="secondary"
+                compact
+                onClick={() => {
+                  void navigator.clipboard
+                    ?.writeText(window.location.href)
+                    .then(() => showToast('Link copied. Open it in Chrome or Safari.'))
+                    .catch(() => showToast('Could not copy link.', 'danger'));
+                }}
+              >
+                Copy link
+              </Button>
+            }
+          >
             Google sign-in does not work inside this app browser. Open in Chrome or Safari, or use
             an email code below.
           </Banner>
