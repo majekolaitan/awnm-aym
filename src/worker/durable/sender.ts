@@ -39,12 +39,12 @@ export class SenderDO extends DurableObject<Env> {
     // 3. Process due reminder creation for upcoming occurrences (next 8 days)
     await createDueReminders(db, this.ctx.storage, now);
 
-    // 4. Process up to BATCH_SIZE queued push jobs
+    // 4. Process up to PUSH_BATCH_SIZE queued push notifications for 1 job
     const moreJobs = await processJobsBatch(this.env, db, now);
     if (moreJobs) hasMoreWork = true;
 
-    // 5. Process up to BATCH_SIZE queued emails respecting daily caps
-    const moreEmails = await processEmailBatch(this.env, db, now);
+    // 5. Process up to EMAIL_BATCH_SIZE queued emails respecting daily caps
+    const moreEmails = await processEmailBatch(this.env, db, this.env.DB, now);
     if (moreEmails) hasMoreWork = true;
 
     // 6. Run retention sweep once per UTC day

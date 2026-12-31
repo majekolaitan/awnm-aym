@@ -15,11 +15,11 @@ import { randomId } from '../../../services/crypto';
 import { mapPublicEvent } from '../../../services/events';
 import { refreshCatalogue, wakeSender } from '../../../services/notify';
 import {
-  cancelAndNotifyOccurrenceSubmissions,
-  notifyOccurrenceUpdated,
+  buildCancelAndNotifyOccurrenceStatements,
+  buildNotifyOccurrenceUpdatedStatements,
   notifyOverlapLeaders,
 } from '../event-notifications';
-import { eventContentFields, getAllUnits, type AppDb } from '../shared';
+import { eventContentFields, getAllUnits } from '../shared';
 import { auditClashOverride, buildMovedOccurrence } from './helpers';
 
 export const eventSeriesRoutes = new Hono<AppEnv>();
@@ -64,44 +64,14 @@ function expandDatesForSplit(
   return newDates;
 }
 
-async function migrateSplitRecords(
-  db: AppDb,
-  params: {
-    oldEventId: string;
-    newEventId: string;
-    splitDate: string;
-    newDates: Map<string, string>;
-    oldExcs: ReadonlyArray<typeof exceptions.$inferSelect>;
-    now: number;
-  },
-) {
-  const { oldEventId, newEventId, splitDate, newDates, oldExcs, now } = params;
-
+function buildSplitDateMapJson(newDates: Map<string, string>, splitDate: string): string {
+  const mapObj: Record<string, string> = {};
   for (const [dateKey, newOccKey] of newDates.entries()) {
-    if (dateKey < splitDate) continue;
-    await db
-      .update(submissions)
-      .set({ eventId: newEventId, occurrenceKey: newOccKey, updatedAt: now })
-      .where(
-        and(
-          eq(submissions.eventId, oldEventId),
-          sql`substr(${submissions.occurrenceKey}, 1, 10) >= ${splitDate}`,
-          sql`substr(${submissions.occurrenceKey}, 1, 10) = ${dateKey}`,
-        ),
-      );
-  }
-
-  for (const ex of oldExcs) {
-    const dKey = ex.occurrenceKey.slice(0, 10);
-    if (dKey >= splitDate && newDates.has(dKey)) {
-      await db.insert(exceptions).values({
-        ...ex,
-        eventId: newEventId,
-        occurrenceKey: newDates.get(dKey)!,
-        updatedAt: now,
-      });
+    if (dateKey >= splitDate) {
+      mapObj[dateKey] = newOccKey;
     }
   }
+  return JSON.stringify(mapObj);
 }
 
 // Edit or cancel a single occurrence of a series ("This occurrence only")
@@ -141,77 +111,103 @@ eventSeriesRoutes.put('/events/:id/exceptions', async (c) => {
     }
   }
 
-  const exceptionFields = {
-    cancelled: input.cancelled,
-    reason: input.reason,
-    startAt: input.startAt,
-    endAt: input.endAt,
-    allDay: input.allDay,
-    venue: input.venue,
-    town: input.town,
-    street: input.street,
-    state: input.state,
-    onlineOnly: input.onlineOnly,
-    onlineLink: input.onlineLink,
-    title: input.title,
-    description: input.description,
-    updatedAt: now,
-  };
-
-  await db
-    .insert(exceptions)
-    .values({
-      eventId: id,
-      occurrenceKey: input.occurrenceKey,
-      ...exceptionFields,
-      createdAt: now,
-    })
-    .onConflictDoUpdate({
-      target: [exceptions.eventId, exceptions.occurrenceKey],
-      set: exceptionFields,
-    });
-
-  if (input.clashOverride) {
-    await auditClashOverride(
-      db,
-      user,
-      id,
-      `Updated occurrence ${input.occurrenceKey} with clash warning acknowledged`,
-    );
-  }
-
   const fam = await db
     .select()
     .from(eventFamilies)
     .where(eq(eventFamilies.id, existing.familyId))
     .get();
 
-  if (input.cancelled) {
-    await cancelAndNotifyOccurrenceSubmissions(db, {
-      eventId: id,
-      fam,
-      eventTitle: existing.title,
-      occurrenceKey: input.occurrenceKey,
-      reason: input.reason,
+  const batchStmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `INSERT INTO exceptions (
+         event_id, occurrence_key, cancelled, reason, start_at, end_at, all_day,
+         venue, town, street, state, online_only, online_link, title, description,
+         created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (event_id, occurrence_key) DO UPDATE SET
+         cancelled = excluded.cancelled,
+         reason = excluded.reason,
+         start_at = excluded.start_at,
+         end_at = excluded.end_at,
+         all_day = excluded.all_day,
+         venue = excluded.venue,
+         town = excluded.town,
+         street = excluded.street,
+         state = excluded.state,
+         online_only = excluded.online_only,
+         online_link = excluded.online_link,
+         title = excluded.title,
+         description = excluded.description,
+         updated_at = excluded.updated_at`,
+    ).bind(
+      id,
+      input.occurrenceKey,
+      input.cancelled ? 1 : 0,
+      input.reason,
+      input.startAt,
+      input.endAt,
+      input.allDay === null ? null : input.allDay ? 1 : 0,
+      input.venue,
+      input.town,
+      input.street,
+      input.state,
+      input.onlineOnly === null ? null : input.onlineOnly ? 1 : 0,
+      input.onlineLink,
+      input.title,
+      input.description,
       now,
-    });
-  } else if (fam) {
-    await notifyOccurrenceUpdated(db, {
-      eventId: id,
-      fam,
-      occurrenceKey: input.occurrenceKey,
-      title: input.title ?? existing.title,
-      startAt: input.startAt,
-      venue: input.venue,
       now,
-    });
+    ),
+  ];
+
+  if (input.clashOverride) {
+    batchStmts.push(
+      c.env.DB.prepare(
+        `INSERT INTO audit_log (id, actor_user_id, actor_label, action, target_type, target_id, details, created_at)
+         VALUES (?, ?, ?, 'clash_override', 'event', ?, ?, ?)`,
+      ).bind(
+        randomId('aud'),
+        user.id,
+        user.email,
+        id,
+        `Updated occurrence ${input.occurrenceKey} with clash warning acknowledged`,
+        now,
+      ),
+    );
   }
+
+  if (input.cancelled) {
+    batchStmts.push(
+      ...buildCancelAndNotifyOccurrenceStatements(c.env.DB, {
+        eventId: id,
+        fam,
+        eventTitle: existing.title,
+        occurrenceKey: input.occurrenceKey,
+        reason: input.reason,
+        now,
+      }),
+    );
+  } else if (fam) {
+    batchStmts.push(
+      ...buildNotifyOccurrenceUpdatedStatements(c.env.DB, {
+        eventId: id,
+        fam,
+        occurrenceKey: input.occurrenceKey,
+        title: input.title ?? existing.title,
+        startAt: input.startAt,
+        venue: input.venue,
+        now,
+      }),
+    );
+  }
+
+  await c.env.DB.batch(batchStmts);
 
   c.executionCtx.waitUntil(
     (async () => {
       if (!input.cancelled && input.startAt !== null && fam) {
         const { pubEv, movedOcc } = buildMovedOccurrence(existing, fam, input, input.startAt);
-        await notifyOverlapLeaders(db, allUnits, pubEv, movedOcc);
+        await notifyOverlapLeaders(c.env.DB, db, allUnits, pubEv, movedOcc);
       }
       await refreshCatalogue(c.env.CATALOGUE);
       await wakeSender(c.env.SENDER);
@@ -291,7 +287,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
       (async () => {
         const updatedRow = await db.select().from(events).where(eq(events.id, id)).get();
         if (updatedRow) {
-          await notifyOverlapLeaders(db, allUnits, mapPublicEvent(updatedRow, fam, []));
+          await notifyOverlapLeaders(c.env.DB, db, allUnits, mapPublicEvent(updatedRow, fam, []));
         }
         await refreshCatalogue(c.env.CATALOGUE);
         await wakeSender(c.env.SENDER);
@@ -359,50 +355,165 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
   }
 
   const endOldDate = dayBeforeDateKey(splitDate);
-  await db
-    .update(events)
-    .set({ seriesEndDate: endOldDate, version: existing.version + 1, updatedAt: now })
-    .where(eq(events.id, id));
+  const dateMapJson = buildSplitDateMapJson(newDates, splitDate);
+  const nextVersion = existing.version + 1;
+  const rawDb = c.env.DB;
 
-  await db.insert(events).values({
-    id: newEventId,
-    familyId: existing.familyId,
-    unitId: existing.unitId,
-    ...eventContentFields(input, contactPhone, feeKobo),
-    timezone: 'Africa/Lagos',
-    seriesEndDate: null,
-    prevEventId: id,
-    status: 'published',
-    notifyMembers: false,
-    notifiedAt: existing.notifiedAt,
-    regHoldHours: feeKobo > 0 ? input.registration.holdHours : null,
-    version: 1,
-    createdBy: user.id,
-    createdAt: now,
-    updatedAt: now,
-  });
-
-  await migrateSplitRecords(db, {
-    oldEventId: id,
-    newEventId,
-    splitDate,
-    newDates,
-    oldExcs,
-    now,
-  });
+  // Execute series truncation, new segment insert, submission/exception remapping,
+  // and optional audit log atomically in one set-based D1 batch.
+  const batchStmts: D1PreparedStatement[] = [
+    rawDb
+      .prepare(
+        `UPDATE events
+         SET series_end_date = ?, version = version + 1, updated_at = ?
+         WHERE id = ? AND version = ?`,
+      )
+      .bind(endOldDate, now, id, existing.version),
+    rawDb
+      .prepare(
+        `INSERT INTO events (
+           id, family_id, unit_id, title, category_id, description,
+           start_at, end_at, all_day, timezone,
+           online_only, venue, street, town, state, online_link,
+           contact_name, contact_phone, flyer_key,
+           recurrence_json, series_end_date, prev_event_id,
+           status, reminders_json, notify_members, notified_at,
+           reg_enabled, reg_eligibility, reg_capacity, reg_opens_at, reg_closes_at,
+           reg_series_opens_days, reg_fee_kobo, reg_hold_hours,
+           reg_group_enabled, reg_group_max_size,
+           bank_name, bank_account_name, bank_account_number,
+           version, created_by, created_at, updated_at
+         )
+         SELECT
+           ?, ?, ?, ?, ?, ?,
+           ?, ?, ?, 'Africa/Lagos',
+           ?, ?, ?, ?, ?, ?,
+           ?, ?, ?,
+           ?, NULL, ?,
+           'published', ?, 0, ?,
+           ?, ?, ?, ?, ?,
+           ?, ?, ?,
+           ?, ?,
+           ?, ?, ?,
+           1, ?, ?, ?
+         WHERE EXISTS (
+           SELECT 1 FROM events
+           WHERE id = ? AND version = ? AND updated_at = ? AND series_end_date = ?
+         )`,
+      )
+      .bind(
+        newEventId,
+        existing.familyId,
+        existing.unitId,
+        input.title,
+        input.categoryId,
+        input.description,
+        input.startAt,
+        input.endAt,
+        input.allDay ? 1 : 0,
+        input.onlineOnly ? 1 : 0,
+        input.onlineOnly ? '' : input.venue,
+        input.onlineOnly ? '' : input.street,
+        input.onlineOnly ? '' : input.town,
+        input.state,
+        input.onlineLink,
+        input.contactName,
+        contactPhone,
+        input.flyerKey,
+        input.recurrence ? JSON.stringify(input.recurrence) : null,
+        id,
+        JSON.stringify(input.reminders),
+        existing.notifiedAt,
+        input.registration.enabled ? 1 : 0,
+        input.registration.eligibility,
+        input.registration.capacity,
+        input.registration.opensAt,
+        input.registration.closesAt,
+        input.registration.seriesOpensDaysBefore,
+        feeKobo,
+        feeKobo > 0 ? input.registration.holdHours : null,
+        input.registration.groupEnabled ? 1 : 0,
+        input.registration.groupMaxSize,
+        input.bank?.bankName ?? null,
+        input.bank?.accountName ?? null,
+        input.bank?.accountNumber ?? null,
+        user.id,
+        now,
+        now,
+        id,
+        nextVersion,
+        now,
+        endOldDate,
+      ),
+    rawDb
+      .prepare(
+        `UPDATE submissions
+         SET event_id = ?,
+             occurrence_key = json_extract(?, '$."' || substr(occurrence_key, 1, 10) || '"'),
+             updated_at = ?
+         WHERE event_id = ?
+           AND substr(occurrence_key, 1, 10) >= ?
+           AND substr(occurrence_key, 1, 10) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+           AND json_extract(?, '$."' || substr(occurrence_key, 1, 10) || '"') IS NOT NULL
+           AND EXISTS (SELECT 1 FROM events WHERE id = ?)`,
+      )
+      .bind(newEventId, dateMapJson, now, id, splitDate, dateMapJson, newEventId),
+    rawDb
+      .prepare(
+        `INSERT INTO exceptions (
+           event_id, occurrence_key, cancelled, reason, start_at, end_at, all_day,
+           venue, town, street, state, online_only, online_link, title, description,
+           created_at, updated_at
+         )
+         SELECT
+           ?,
+           json_extract(?, '$."' || substr(occurrence_key, 1, 10) || '"'),
+           cancelled, reason, start_at, end_at, all_day,
+           venue, town, street, state, online_only, online_link, title, description,
+           created_at, ?
+         FROM exceptions
+         WHERE event_id = ?
+           AND substr(occurrence_key, 1, 10) >= ?
+           AND substr(occurrence_key, 1, 10) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+           AND json_extract(?, '$."' || substr(occurrence_key, 1, 10) || '"') IS NOT NULL
+           AND EXISTS (SELECT 1 FROM events WHERE id = ?)`,
+      )
+      .bind(newEventId, dateMapJson, now, id, splitDate, dateMapJson, newEventId),
+  ];
 
   if (rawBody.clashOverride) {
-    await auditClashOverride(
-      db,
-      user,
-      newEventId,
-      `Split series from ${splitDate} with clash warning acknowledged`,
+    batchStmts.push(
+      rawDb
+        .prepare(
+          `INSERT INTO audit_log (id, actor_user_id, actor_label, action, target_type, target_id, details, created_at)
+           SELECT ?, ?, ?, 'clash_override', 'event', ?, ?, ?
+           WHERE EXISTS (SELECT 1 FROM events WHERE id = ?)`,
+        )
+        .bind(
+          randomId('aud'),
+          user.id,
+          user.email,
+          newEventId,
+          `Split series from ${splitDate} with clash warning acknowledged`,
+          now,
+          newEventId,
+        ),
+    );
+  }
+
+  const [truncateResult] = await rawDb.batch(batchStmts);
+  if (!truncateResult?.meta?.changes || truncateResult.meta.changes === 0) {
+    return jsonError(
+      c,
+      409,
+      'STALE_VERSION',
+      'This series was changed by someone else. Reload and try again.',
     );
   }
 
   c.executionCtx.waitUntil(
     (async () => {
-      await notifyOverlapLeaders(db, allUnits, candidatePub);
+      await notifyOverlapLeaders(rawDb, db, allUnits, candidatePub);
       await refreshCatalogue(c.env.CATALOGUE);
       await wakeSender(c.env.SENDER);
     })(),

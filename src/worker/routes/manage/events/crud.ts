@@ -11,7 +11,6 @@ import {
 import { eventWriteSchema } from '../../../../shared/schemas';
 import { jsonError, type AppEnv } from '../../../auth/middleware';
 import { events, eventFamilies } from '../../../db/schema';
-import { writeAudit } from '../../../services/audit';
 import { randomId } from '../../../services/crypto';
 import {
   loadEventsWithFamiliesAndExceptions,
@@ -20,7 +19,7 @@ import {
 } from '../../../services/events';
 import { refreshCatalogue, wakeSender } from '../../../services/notify';
 import {
-  cancelAndNotifyEventSubmissions,
+  buildCancelAndNotifyEventStatements,
   notifyEventBankChanged,
   notifyEventScheduleChanged,
   notifyNewPublishedEvent,
@@ -153,7 +152,7 @@ eventCrudRoutes.post('/events', async (c) => {
       }
       c.executionCtx.waitUntil(
         (async () => {
-          await notifyOverlapLeaders(db, allUnits, pubEv);
+          await notifyOverlapLeaders(c.env.DB, db, allUnits, pubEv);
           await refreshCatalogue(c.env.CATALOGUE);
           await wakeSender(c.env.SENDER);
         })(),
@@ -269,7 +268,7 @@ eventCrudRoutes.put('/events/:id', async (c) => {
   }
 
   if (bankChanged && existing.status === 'published') {
-    await notifyEventBankChanged(db, {
+    await notifyEventBankChanged(c.env.DB, {
       actor: user,
       unit,
       eventId: id,
@@ -279,7 +278,7 @@ eventCrudRoutes.put('/events/:id', async (c) => {
   }
 
   if (existing.status === 'published' && dateOrVenueChanged && fam) {
-    await notifyEventScheduleChanged(db, {
+    await notifyEventScheduleChanged(c.env.DB, {
       eventId: id,
       fam,
       isSeries: existing.recurrenceJson !== null,
@@ -296,7 +295,7 @@ eventCrudRoutes.put('/events/:id', async (c) => {
       if (existing.status === 'published' && scheduleChanged && fam) {
         const updatedRow = await db.select().from(events).where(eq(events.id, id)).get();
         if (updatedRow) {
-          await notifyOverlapLeaders(db, allUnits, mapPublicEvent(updatedRow, fam, []));
+          await notifyOverlapLeaders(c.env.DB, db, allUnits, mapPublicEvent(updatedRow, fam, []));
         }
       }
       await refreshCatalogue(c.env.CATALOGUE);
@@ -328,7 +327,7 @@ eventCrudRoutes.delete('/events/:id', async (c) => {
   return c.json({ ok: true });
 });
 
-// Cancel whole event (irreversible, notifies registrants)
+// Cancel whole event (irreversible, atomic batch, notifies registrants via queued emails/alerts)
 eventCrudRoutes.post('/events/:id/cancel', async (c) => {
   const db = c.get('db');
   const user = c.get('user')!;
@@ -347,31 +346,23 @@ eventCrudRoutes.post('/events/:id/cancel', async (c) => {
   const now = Date.now();
   const reason = (body.reason ?? '').trim().slice(0, 300) || 'Cancelled by organiser';
 
-  await db
-    .update(events)
-    .set({
-      status: 'cancelled',
-      cancelledReason: reason,
-      version: existing.version + 1,
-      updatedAt: now,
-    })
-    .where(eq(events.id, id));
-
-  await cancelAndNotifyEventSubmissions(db, {
-    eventId: id,
-    eventTitle: existing.title,
-    reason,
-    now,
-  });
-
-  await writeAudit(db, {
-    actorUserId: user.id,
-    actorLabel: user.email,
-    action: 'event_cancelled',
-    targetType: 'event',
-    targetId: id,
-    details: `${existing.title}: ${reason}`,
-  });
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE events
+       SET status = 'cancelled', cancelled_reason = ?, version = version + 1, updated_at = ?
+       WHERE id = ?`,
+    ).bind(reason, now, id),
+    ...buildCancelAndNotifyEventStatements(c.env.DB, {
+      eventId: id,
+      eventTitle: existing.title,
+      reason,
+      now,
+    }),
+    c.env.DB.prepare(
+      `INSERT INTO audit_log (id, actor_user_id, actor_label, action, target_type, target_id, details, created_at)
+       VALUES (?, ?, ?, 'event_cancelled', 'event', ?, ?, ?)`,
+    ).bind(randomId('aud'), user.id, user.email, id, `${existing.title}: ${reason}`.slice(0, 1000), now),
+  ]);
 
   c.executionCtx.waitUntil(
     (async () => {

@@ -120,10 +120,17 @@ unitAdminRoutes.post('/units/import-csv', async (c) => {
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
-  let created = 0;
   const now = Date.now();
+  const toInsert: Array<{
+    id: string;
+    level: 'zone' | 'district' | 'church';
+    name: string;
+    parentId: string;
+    createdAt: number;
+    updatedAt: number;
+  }> = [];
 
-  const ensureUnit = async (
+  const ensureUnit = (
     level: 'zone' | 'district' | 'church',
     name: string,
     parentId: string,
@@ -149,9 +156,15 @@ unitAdminRoutes.post('/units/import-csv', async (c) => {
       createdAt: now,
       updatedAt: now,
     };
-    await db.insert(units).values(row);
     existing.push(row);
-    created++;
+    toInsert.push({
+      id: row.id,
+      level,
+      name,
+      parentId,
+      createdAt: now,
+      updatedAt: now,
+    });
     return row;
   };
 
@@ -164,23 +177,53 @@ unitAdminRoutes.post('/units/import-csv', async (c) => {
     const churchName = parts[2] || '';
     if (!zoneName) continue;
 
-    const zone = await ensureUnit('zone', zoneName, mission.id, 'zn');
+    const zone = ensureUnit('zone', zoneName, mission.id, 'zn');
     if (!districtName) continue;
 
-    const district = await ensureUnit('district', districtName, zone.id, 'ds');
+    const district = ensureUnit('district', districtName, zone.id, 'ds');
     if (!churchName) continue;
 
-    await ensureUnit('church', churchName, district.id, 'ch');
+    ensureUnit('church', churchName, district.id, 'ch');
   }
 
-  await writeAudit(db, {
-    actorUserId: user.id,
-    actorLabel: user.email,
-    action: 'units_csv_imported',
-    targetType: 'unit',
-    targetId: mission.id,
-    details: `Created ${created} units from CSV`,
-  });
+  const created = toInsert.length;
+  const rawDb = c.env.DB;
+  const batchStmts: D1PreparedStatement[] = [];
+
+  if (created > 0) {
+    batchStmts.push(
+      rawDb
+        .prepare(
+          `INSERT INTO units (
+             id, level, name, parent_id, bank_name, account_name, account_number, active, created_at, updated_at
+           )
+           SELECT
+             json_extract(value, '$.id'),
+             json_extract(value, '$.level'),
+             json_extract(value, '$.name'),
+             json_extract(value, '$.parentId'),
+             NULL,
+             NULL,
+             NULL,
+             1,
+             json_extract(value, '$.createdAt'),
+             json_extract(value, '$.updatedAt')
+           FROM json_each(?)`,
+        )
+        .bind(JSON.stringify(toInsert)),
+    );
+  }
+
+  batchStmts.push(
+    rawDb
+      .prepare(
+        `INSERT INTO audit_log (id, actor_user_id, actor_label, action, target_type, target_id, details, created_at)
+         VALUES (?, ?, ?, 'units_csv_imported', 'unit', ?, ?, ?)`,
+      )
+      .bind(randomId('aud'), user.id, user.email, mission.id, `Created ${created} units from CSV`, now),
+  );
+
+  await rawDb.batch(batchStmts);
 
   c.executionCtx.waitUntil(refreshCatalogue(c.env.CATALOGUE));
   return c.json({ ok: true, created });

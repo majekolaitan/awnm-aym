@@ -105,20 +105,15 @@ export async function canSendEmailNow(
   return total < EMAIL_LIMIT_OTHER;
 }
 
-export async function sendBrevoEmail(
+export async function postBrevoEmail(
   env: Env,
-  db: AppDb,
   opts: {
     toEmail: string;
     subject: string;
     htmlBody: string;
     textBody: string;
-    priority: EmailPriority;
   },
-): Promise<{ ok: boolean; status: 'sent' | 'capped' | 'error'; error?: string }> {
-  const allowed = await canSendEmailNow(db, opts.priority);
-  if (!allowed) return { ok: false, status: 'capped', error: 'Daily email cap reached' };
-
+): Promise<{ ok: boolean; status: 'sent' | 'error'; error?: string }> {
   if (!env.BREVO_API_KEY) {
     return { ok: false, status: 'error', error: 'Email service key not configured' };
   }
@@ -146,11 +141,6 @@ export async function sendBrevoEmail(
       return { ok: false, status: 'error', error: `Brevo ${res.status}: ${errText.slice(0, 200)}` };
     }
 
-    const day = utcDayKey();
-    await incrementCounter(db, day, 'emails_total');
-    if (opts.priority === 'code') {
-      await incrementCounter(db, day, 'emails_codes');
-    }
     return { ok: true, status: 'sent' };
   } catch (err) {
     return {
@@ -159,6 +149,31 @@ export async function sendBrevoEmail(
       error: err instanceof Error ? err.message : 'Network error sending email',
     };
   }
+}
+
+export async function sendBrevoEmail(
+  env: Env,
+  db: AppDb,
+  opts: {
+    toEmail: string;
+    subject: string;
+    htmlBody: string;
+    textBody: string;
+    priority: EmailPriority;
+  },
+): Promise<{ ok: boolean; status: 'sent' | 'capped' | 'error'; error?: string }> {
+  const allowed = await canSendEmailNow(db, opts.priority);
+  if (!allowed) return { ok: false, status: 'capped', error: 'Daily email cap reached' };
+
+  const res = await postBrevoEmail(env, opts);
+  if (!res.ok) return res;
+
+  const day = utcDayKey();
+  await incrementCounter(db, day, 'emails_total');
+  if (opts.priority === 'code') {
+    await incrementCounter(db, day, 'emails_codes');
+  }
+  return { ok: true, status: 'sent' };
 }
 
 export async function enqueueEmail(

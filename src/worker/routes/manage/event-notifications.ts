@@ -1,19 +1,24 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { findClashes } from '../../../shared/clashes';
+import { EMAIL_DROP_AFTER_MS } from '../../../shared/constants';
 import { formatDateTime } from '../../../shared/format';
 import type { expand } from '../../../shared/recurrence';
 import type { Unit } from '../../../shared/types';
-import { events, submissions, type eventFamilies } from '../../db/schema';
-import { writeAudit } from '../../services/audit';
-import { enqueueEmail, renderEmailHtml } from '../../services/email';
+import { events, type eventFamilies } from '../../db/schema';
+import { randomId } from '../../services/crypto';
+import { renderEmailHtml } from '../../services/email';
 import { loadEventsWithFamiliesAndExceptions, mapPublicEvent } from '../../services/events';
 import { createNotification, enqueueJob } from '../../services/notify';
 import type { AppDb } from './shared';
 
 type FamilyRow = typeof eventFamilies.$inferSelect;
-type SubmissionRow = typeof submissions.$inferSelect;
+
+function clip(value: string, max: number): string {
+  return value.slice(0, max);
+}
 
 export async function notifyOverlapLeaders(
+  rawDb: D1Database,
   db: AppDb,
   allUnits: Unit[],
   candidateEv: ReturnType<typeof mapPublicEvent>,
@@ -36,21 +41,58 @@ export async function notifyOverlapLeaders(
     fromMs: Date.now(),
   });
 
-  // Notify leaders of affected units below
+  const now = Date.now();
   const seenUnits = new Set<string>();
+  const notifItems: Array<{
+    id: string;
+    audienceType: string;
+    audienceId: string;
+    type: string;
+    title: string;
+    body: string;
+    link: string;
+    createdAt: number;
+  }> = [];
+
   for (const b of clashes.below) {
     const key = `${b.unitId}:${b.eventId}`;
     if (seenUnits.has(key)) continue;
     seenUnits.add(key);
-    await createNotification(db, {
+    notifItems.push({
+      id: randomId('nt'),
       audienceType: 'unit_leaders',
       audienceId: b.unitId,
       type: 'overlap_notice',
       title: 'Higher-unit event overlaps yours',
-      body: `${candidateEv.title} (${formatDateTime(candidateOccurrenceOnly?.startAt ?? candidateEv.startAt)}) overlaps ${b.title}. Open Manage to cancel that date if needed.`,
-      link: `/manage/events/${b.eventId}`,
+      body: clip(
+        `${candidateEv.title} (${formatDateTime(candidateOccurrenceOnly?.startAt ?? candidateEv.startAt)}) overlaps ${b.title}. Open Manage to cancel that date if needed.`,
+        500,
+      ),
+      link: clip(`/manage/events/${b.eventId}`, 300),
+      createdAt: now,
     });
   }
+
+  if (notifItems.length === 0) return;
+
+  await rawDb
+    .prepare(
+      `INSERT INTO notifications (
+         id, audience_type, audience_id, type, title, body, link, created_at
+       )
+       SELECT
+         json_extract(value, '$.id'),
+         json_extract(value, '$.audienceType'),
+         json_extract(value, '$.audienceId'),
+         json_extract(value, '$.type'),
+         json_extract(value, '$.title'),
+         json_extract(value, '$.body'),
+         json_extract(value, '$.link'),
+         json_extract(value, '$.createdAt')
+       FROM json_each(?)`,
+    )
+    .bind(JSON.stringify(notifItems))
+    .run();
 }
 
 export async function notifyNewPublishedEvent(
@@ -88,7 +130,7 @@ export async function notifyNewPublishedEvent(
 }
 
 export async function notifyEventBankChanged(
-  db: AppDb,
+  rawDb: D1Database,
   params: {
     actor: { id: string; email: string; name: string };
     unit: Unit;
@@ -98,75 +140,122 @@ export async function notifyEventBankChanged(
   },
 ) {
   const { actor, unit, eventId, title, now } = params;
-
-  await writeAudit(db, {
-    actorUserId: actor.id,
-    actorLabel: actor.email,
-    action: 'event_bank_updated',
-    targetType: 'event',
-    targetId: eventId,
-    details: `Bank account updated on ${title}`,
+  const expiresAt = now + EMAIL_DROP_AFTER_MS;
+  const htmlBody = renderEmailHtml({
+    title: 'Payment account updated',
+    bodyParagraphs: [
+      `The payment bank account for ${title} has changed.`,
+      'Please check your registration link before making a transfer.',
+    ],
   });
-  await createNotification(db, {
-    audienceType: 'mission_admins',
-    audienceId: 'all',
-    type: 'bank_changed',
-    title: 'Event bank account updated',
-    body: `${actor.name} updated the bank account on "${title}" (${unit.name}).`,
-    link: `/manage/events/${eventId}`,
+  const textBody = `The bank account for ${title} has changed. Check your registration link before transferring.`;
+  const pushPayload = JSON.stringify({
+    eventId,
+    title: 'Payment account changed',
+    body: `The bank account for ${title} was updated. Check your ticket before transferring.`,
+    link: '/tickets',
   });
 
-  const unpaid = await db
-    .select()
-    .from(submissions)
-    .where(and(eq(submissions.eventId, eventId), eq(submissions.status, 'pending_payment')));
-
-  for (const s of unpaid) {
-    if (s.userId) {
-      await createNotification(db, {
-        audienceType: 'person',
-        audienceId: s.userId,
-        type: 'event_bank_changed',
-        title: 'Payment account changed',
-        body: `The bank account for ${title} was updated. Check your ticket before transferring.`,
-        link: '/tickets',
-      });
-    }
-    if (s.email) {
-      const htmlBody = renderEmailHtml({
-        title: 'Payment account updated',
-        bodyParagraphs: [
-          `The payment bank account for ${title} has changed.`,
-          'Please check your registration link before making a transfer.',
-        ],
-      });
-      await enqueueEmail(db, {
-        dedupeKey: `bank_chg:${s.id}:${now}`,
-        priority: 'transactional',
-        toEmail: s.email,
-        subject: `Bank account updated for ${title}`,
-        htmlBody,
-        textBody: `The bank account for ${title} has changed. Check your registration link before transferring.`,
-      });
-    }
-  }
-
-  if (unpaid.length > 0) {
-    await enqueueJob(db, {
-      dedupeKey: `bank_chg_push:${eventId}:${now}`,
-      type: 'event_bank_changed',
-      payload: {
+  await rawDb.batch([
+    rawDb
+      .prepare(
+        `INSERT INTO audit_log (id, actor_user_id, actor_label, action, target_type, target_id, details, created_at)
+         VALUES (?, ?, ?, 'event_bank_updated', 'event', ?, ?, ?)`,
+      )
+      .bind(
+        randomId('aud'),
+        actor.id,
+        actor.email,
         eventId,
-        title: 'Payment account changed',
-        body: `The bank account for ${title} was updated. Check your ticket before transferring.`,
-        link: '/tickets',
-      },
-    });
-  }
+        clip(`Bank account updated on ${title}`, 1000),
+        now,
+      ),
+    rawDb
+      .prepare(
+        `INSERT INTO notifications (id, audience_type, audience_id, type, title, body, link, created_at)
+         VALUES (?, 'mission_admins', 'all', 'bank_changed', 'Event bank account updated', ?, ?, ?)`,
+      )
+      .bind(
+        randomId('nt'),
+        clip(`${actor.name} updated the bank account on "${title}" (${unit.name}).`, 500),
+        clip(`/manage/events/${eventId}`, 300),
+        now,
+      ),
+    rawDb
+      .prepare(
+        `INSERT INTO notifications (id, audience_type, audience_id, type, title, body, link, created_at)
+         SELECT
+           'nt_' || lower(hex(randomblob(8))),
+           'person',
+           user_id,
+           'event_bank_changed',
+           'Payment account changed',
+           ?,
+           '/tickets',
+           ?
+         FROM submissions
+         WHERE event_id = ?
+           AND status = 'pending_payment'
+           AND user_id IS NOT NULL`,
+      )
+      .bind(
+        clip(`The bank account for ${title} was updated. Check your ticket before transferring.`, 500),
+        now,
+        eventId,
+      ),
+    rawDb
+      .prepare(
+        `INSERT INTO email_queue (
+           id, dedupe_key, priority, to_email, subject, html_body, text_body,
+           attempts, expires_at, created_at, updated_at
+         )
+         SELECT
+           'em_' || lower(hex(randomblob(8))),
+           'bank_chg:' || id || ':' || ?,
+           'transactional',
+           lower(trim(email)),
+           ?, ?, ?, 0, ?, ?, ?
+         FROM submissions
+         WHERE event_id = ?
+           AND status = 'pending_payment'
+           AND email IS NOT NULL
+           AND trim(email) != ''
+         ON CONFLICT (dedupe_key) DO NOTHING`,
+      )
+      .bind(
+        String(now),
+        `Bank account updated for ${title}`,
+        htmlBody,
+        textBody,
+        expiresAt,
+        now,
+        now,
+        eventId,
+      ),
+    rawDb
+      .prepare(
+        `INSERT INTO jobs (id, dedupe_key, type, payload_json, run_at, position, attempts, created_at, updated_at)
+         SELECT ?, ?, 'event_bank_changed', ?, ?, 0, 0, ?, ?
+         WHERE EXISTS (
+           SELECT 1 FROM submissions
+           WHERE event_id = ? AND status = 'pending_payment'
+         )
+         ON CONFLICT (dedupe_key) DO NOTHING`,
+      )
+      .bind(
+        randomId('job'),
+        `bank_chg_push:${eventId}:${now}`,
+        pushPayload,
+        now,
+        now,
+        now,
+        eventId,
+      ),
+  ]);
 }
 
 export async function notifyEventScheduleChanged(
-  db: AppDb,
+  rawDb: D1Database,
   params: {
     eventId: string;
     fam: FamilyRow;
@@ -181,114 +270,172 @@ export async function notifyEventScheduleChanged(
   const { eventId, fam, isSeries, title, startAt, venue, origin, now } = params;
   const link = `/e/${fam.slug}-${fam.code}`;
   const summary = `${formatDateTime(startAt)}${venue ? ` · ${venue}` : ''}`;
-
-  await enqueueJob(db, {
-    dedupeKey: `ev_chg:${eventId}:${now}`,
-    type: 'event_changed',
-    payload: {
-      eventId,
-      familyId: fam.id,
-      occurrenceKey: isSeries ? '' : 'single',
-      title: `Event updated: ${title}`,
-      body: summary,
-      link,
-    },
+  const expiresAt = now + EMAIL_DROP_AFTER_MS;
+  const htmlBody = renderEmailHtml({
+    title: `Event updated: ${title}`,
+    bodyParagraphs: [
+      `The date, time or venue for ${title} has changed.`,
+      `Updated schedule: ${summary}`,
+    ],
+    ctaLabel: 'View updated event',
+    ctaUrl: `${origin}${link}`,
+  });
+  const textBody = `${title} has been updated: ${summary}`;
+  const pushPayload = JSON.stringify({
+    eventId,
+    familyId: fam.id,
+    occurrenceKey: isSeries ? '' : 'single',
+    title: `Event updated: ${title}`,
+    body: summary,
+    link,
   });
 
-  const liveRegs = await db
-    .select()
-    .from(submissions)
-    .where(
-      and(
-        eq(submissions.eventId, eventId),
-        sql`${submissions.status} IN ('pending_payment', 'proof_submitted', 'confirmed')`,
-      ),
-    );
-
-  for (const s of liveRegs) {
-    if (s.userId) {
-      await createNotification(db, {
-        audienceType: 'person',
-        audienceId: s.userId,
-        type: 'event_changed',
-        title: `Event updated: ${title}`,
-        body: summary,
-        link,
-      });
-    }
-    if (s.email) {
-      await enqueueEmail(db, {
-        dedupeKey: `ev_chg_em:${s.id}:${now}`,
-        priority: 'transactional',
-        toEmail: s.email,
-        subject: `Event updated: ${title}`,
-        htmlBody: renderEmailHtml({
-          title: `Event updated: ${title}`,
-          bodyParagraphs: [
-            `The date, time or venue for ${title} has changed.`,
-            `Updated schedule: ${summary}`,
-          ],
-          ctaLabel: 'View updated event',
-          ctaUrl: `${origin}${link}`,
-        }),
-        textBody: `${title} has been updated: ${summary}`,
-      });
-    }
-  }
+  await rawDb.batch([
+    rawDb
+      .prepare(
+        `INSERT INTO jobs (id, dedupe_key, type, payload_json, run_at, position, attempts, created_at, updated_at)
+         VALUES (?, ?, 'event_changed', ?, ?, 0, 0, ?, ?)
+         ON CONFLICT (dedupe_key) DO NOTHING`,
+      )
+      .bind(randomId('job'), `ev_chg:${eventId}:${now}`, pushPayload, now, now, now),
+    rawDb
+      .prepare(
+        `INSERT INTO notifications (id, audience_type, audience_id, type, title, body, link, created_at)
+         SELECT
+           'nt_' || lower(hex(randomblob(8))),
+           'person',
+           user_id,
+           'event_changed',
+           ?, ?, ?, ?
+         FROM submissions
+         WHERE event_id = ?
+           AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
+           AND user_id IS NOT NULL`,
+      )
+      .bind(clip(`Event updated: ${title}`, 140), clip(summary, 500), clip(link, 300), now, eventId),
+    rawDb
+      .prepare(
+        `INSERT INTO email_queue (
+           id, dedupe_key, priority, to_email, subject, html_body, text_body,
+           attempts, expires_at, created_at, updated_at
+         )
+         SELECT
+           'em_' || lower(hex(randomblob(8))),
+           'ev_chg_em:' || id || ':' || ?,
+           'transactional',
+           lower(trim(email)),
+           ?, ?, ?, 0, ?, ?, ?
+         FROM submissions
+         WHERE event_id = ?
+           AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
+           AND email IS NOT NULL
+           AND trim(email) != ''
+         ON CONFLICT (dedupe_key) DO NOTHING`,
+      )
+      .bind(String(now), `Event updated: ${title}`, htmlBody, textBody, expiresAt, now, now, eventId),
+  ]);
 }
 
-export async function cancelAndNotifyEventSubmissions(
-  db: AppDb,
+export function buildCancelAndNotifyEventStatements(
+  rawDb: D1Database,
   params: { eventId: string; eventTitle: string; reason: string; now: number },
-) {
+): D1PreparedStatement[] {
   const { eventId, eventTitle, reason, now } = params;
-  const liveSubs = await db
-    .select()
-    .from(submissions)
-    .where(
-      and(
-        eq(submissions.eventId, eventId),
-        sql`${submissions.status} IN ('pending_payment', 'proof_submitted', 'confirmed')`,
-      ),
-    );
+  const expiresAt = now + EMAIL_DROP_AFTER_MS;
+  const subject = `Cancelled: ${eventTitle}`;
+  const textBody = `${eventTitle} has been cancelled. Reason: ${reason}`;
+  const refundHtml = renderEmailHtml({
+    title: `Event cancelled: ${eventTitle}`,
+    bodyParagraphs: [
+      `Unfortunately, ${eventTitle} has been cancelled.`,
+      `Reason: ${reason}`,
+      'Please contact the organiser to arrange your refund offline.',
+    ],
+  });
+  const standardHtml = renderEmailHtml({
+    title: `Event cancelled: ${eventTitle}`,
+    bodyParagraphs: [
+      `Unfortunately, ${eventTitle} has been cancelled.`,
+      `Reason: ${reason}`,
+      'No further action is needed.',
+    ],
+  });
 
-  for (const s of liveSubs) {
-    await cancelSingleSubmission(db, s, now);
-    if (s.userId) {
-      await createNotification(db, {
-        audienceType: 'person',
-        audienceId: s.userId,
-        type: 'event_cancelled',
-        title: `Cancelled: ${eventTitle}`,
-        body: reason,
-        link: '/tickets',
-      });
-    }
-    if (s.email) {
-      const htmlBody = renderEmailHtml({
-        title: `Event cancelled: ${eventTitle}`,
-        bodyParagraphs: [
-          `Unfortunately, ${eventTitle} has been cancelled.`,
-          `Reason: ${reason}`,
-          s.status === 'confirmed' && s.feeKobo > 0
-            ? 'Please contact the organiser to arrange your refund offline.'
-            : 'No further action is needed.',
-        ],
-      });
-      await enqueueEmail(db, {
-        dedupeKey: `ev_cancel:${s.id}`,
-        priority: 'transactional',
-        toEmail: s.email,
-        subject: `Cancelled: ${eventTitle}`,
-        htmlBody,
-        textBody: `${eventTitle} has been cancelled. Reason: ${reason}`,
-      });
-    }
-  }
+  // Insert notifications & emails BEFORE transitioning submissions.status so
+  // set-based queries observe pre-cancel status (including paid confirmed refund flags).
+  return [
+    rawDb
+      .prepare(
+        `INSERT INTO notifications (id, audience_type, audience_id, type, title, body, link, created_at)
+         SELECT
+           'nt_' || lower(hex(randomblob(8))),
+           'person',
+           user_id,
+           'event_cancelled',
+           ?, ?, '/tickets', ?
+         FROM submissions
+         WHERE event_id = ?
+           AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
+           AND user_id IS NOT NULL`,
+      )
+      .bind(clip(`Cancelled: ${eventTitle}`, 140), clip(reason, 500), now, eventId),
+    rawDb
+      .prepare(
+        `INSERT INTO email_queue (
+           id, dedupe_key, priority, to_email, subject, html_body, text_body,
+           attempts, expires_at, created_at, updated_at
+         )
+         SELECT
+           'em_' || lower(hex(randomblob(8))),
+           'ev_cancel:' || id,
+           'transactional',
+           lower(trim(email)),
+           ?, ?, ?, 0, ?, ?, ?
+         FROM submissions
+         WHERE event_id = ?
+           AND status = 'confirmed'
+           AND fee_kobo > 0
+           AND email IS NOT NULL
+           AND trim(email) != ''
+         ON CONFLICT (dedupe_key) DO NOTHING`,
+      )
+      .bind(subject, refundHtml, textBody, expiresAt, now, now, eventId),
+    rawDb
+      .prepare(
+        `INSERT INTO email_queue (
+           id, dedupe_key, priority, to_email, subject, html_body, text_body,
+           attempts, expires_at, created_at, updated_at
+         )
+         SELECT
+           'em_' || lower(hex(randomblob(8))),
+           'ev_cancel:' || id,
+           'transactional',
+           lower(trim(email)),
+           ?, ?, ?, 0, ?, ?, ?
+         FROM submissions
+         WHERE event_id = ?
+           AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
+           AND NOT (status = 'confirmed' AND fee_kobo > 0)
+           AND email IS NOT NULL
+           AND trim(email) != ''
+         ON CONFLICT (dedupe_key) DO NOTHING`,
+      )
+      .bind(subject, standardHtml, textBody, expiresAt, now, now, eventId),
+    rawDb
+      .prepare(
+        `UPDATE submissions
+         SET status = 'cancelled',
+             refund_to_arrange = CASE WHEN status = 'confirmed' AND fee_kobo > 0 THEN 1 ELSE 0 END,
+             updated_at = ?
+         WHERE event_id = ?
+           AND status IN ('pending_payment', 'proof_submitted', 'confirmed')`,
+      )
+      .bind(now, eventId),
+  ];
 }
 
-export async function cancelAndNotifyOccurrenceSubmissions(
-  db: AppDb,
+export function buildCancelAndNotifyOccurrenceStatements(
+  rawDb: D1Database,
   params: {
     eventId: string;
     fam: FamilyRow | undefined;
@@ -297,69 +444,132 @@ export async function cancelAndNotifyOccurrenceSubmissions(
     reason: string | null;
     now: number;
   },
-) {
+): D1PreparedStatement[] {
   const { eventId, fam, eventTitle, occurrenceKey, reason, now } = params;
   const dateLabel = occurrenceKey.slice(0, 10);
+  const expiresAt = now + EMAIL_DROP_AFTER_MS;
+  const body = reason || `The ${dateLabel} session was cancelled.`;
+  const reasonLine = reason ? `Reason: ${reason}` : 'Other dates in this series are unchanged.';
+  const subject = `Cancelled date: ${eventTitle}`;
+  const textBody = `${eventTitle} on ${dateLabel} was cancelled. ${reason ?? ''}`;
+  const refundHtml = renderEmailHtml({
+    title: `Session cancelled: ${eventTitle}`,
+    bodyParagraphs: [
+      `The session on ${dateLabel} has been cancelled.`,
+      reasonLine,
+      'Please contact the organiser to arrange your refund offline.',
+    ],
+  });
+  const standardHtml = renderEmailHtml({
+    title: `Session cancelled: ${eventTitle}`,
+    bodyParagraphs: [`The session on ${dateLabel} has been cancelled.`, reasonLine],
+  });
 
-  const affected = await db
-    .select()
-    .from(submissions)
-    .where(
-      and(
-        eq(submissions.eventId, eventId),
-        eq(submissions.occurrenceKey, occurrenceKey),
-        sql`${submissions.status} IN ('pending_payment', 'proof_submitted', 'confirmed')`,
-      ),
-    );
-
-  for (const s of affected) {
-    await cancelSingleSubmission(db, s, now);
-    if (s.userId) {
-      await createNotification(db, {
-        audienceType: 'person',
-        audienceId: s.userId,
-        type: 'occurrence_cancelled',
-        title: `Date cancelled: ${eventTitle}`,
-        body: reason || `The ${dateLabel} session was cancelled.`,
-        link: '/tickets',
-      });
-    }
-    if (s.email) {
-      await enqueueEmail(db, {
-        dedupeKey: `occ_cancel:${s.id}:${now}`,
-        priority: 'transactional',
-        toEmail: s.email,
-        subject: `Cancelled date: ${eventTitle}`,
-        htmlBody: renderEmailHtml({
-          title: `Session cancelled: ${eventTitle}`,
-          bodyParagraphs: [
-            `The session on ${dateLabel} has been cancelled.`,
-            reason ? `Reason: ${reason}` : 'Other dates in this series are unchanged.',
-          ],
-        }),
-        textBody: `${eventTitle} on ${dateLabel} was cancelled. ${reason ?? ''}`,
-      });
-    }
-  }
+  const stmts: D1PreparedStatement[] = [
+    rawDb
+      .prepare(
+        `INSERT INTO notifications (id, audience_type, audience_id, type, title, body, link, created_at)
+         SELECT
+           'nt_' || lower(hex(randomblob(8))),
+           'person',
+           user_id,
+           'occurrence_cancelled',
+           ?, ?, '/tickets', ?
+         FROM submissions
+         WHERE event_id = ?
+           AND occurrence_key = ?
+           AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
+           AND user_id IS NOT NULL`,
+      )
+      .bind(clip(`Date cancelled: ${eventTitle}`, 140), clip(body, 500), now, eventId, occurrenceKey),
+    rawDb
+      .prepare(
+        `INSERT INTO email_queue (
+           id, dedupe_key, priority, to_email, subject, html_body, text_body,
+           attempts, expires_at, created_at, updated_at
+         )
+         SELECT
+           'em_' || lower(hex(randomblob(8))),
+           'occ_cancel:' || id || ':' || ?,
+           'transactional',
+           lower(trim(email)),
+           ?, ?, ?, 0, ?, ?, ?
+         FROM submissions
+         WHERE event_id = ?
+           AND occurrence_key = ?
+           AND status = 'confirmed'
+           AND fee_kobo > 0
+           AND email IS NOT NULL
+           AND trim(email) != ''
+         ON CONFLICT (dedupe_key) DO NOTHING`,
+      )
+      .bind(String(now), subject, refundHtml, textBody, expiresAt, now, now, eventId, occurrenceKey),
+    rawDb
+      .prepare(
+        `INSERT INTO email_queue (
+           id, dedupe_key, priority, to_email, subject, html_body, text_body,
+           attempts, expires_at, created_at, updated_at
+         )
+         SELECT
+           'em_' || lower(hex(randomblob(8))),
+           'occ_cancel:' || id || ':' || ?,
+           'transactional',
+           lower(trim(email)),
+           ?, ?, ?, 0, ?, ?, ?
+         FROM submissions
+         WHERE event_id = ?
+           AND occurrence_key = ?
+           AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
+           AND NOT (status = 'confirmed' AND fee_kobo > 0)
+           AND email IS NOT NULL
+           AND trim(email) != ''
+         ON CONFLICT (dedupe_key) DO NOTHING`,
+      )
+      .bind(String(now), subject, standardHtml, textBody, expiresAt, now, now, eventId, occurrenceKey),
+    rawDb
+      .prepare(
+        `UPDATE submissions
+         SET status = 'cancelled',
+             refund_to_arrange = CASE WHEN status = 'confirmed' AND fee_kobo > 0 THEN 1 ELSE 0 END,
+             updated_at = ?
+         WHERE event_id = ?
+           AND occurrence_key = ?
+           AND status IN ('pending_payment', 'proof_submitted', 'confirmed')`,
+      )
+      .bind(now, eventId, occurrenceKey),
+  ];
 
   if (fam) {
-    await enqueueJob(db, {
-      dedupeKey: `occ_cancel_push:${eventId}:${occurrenceKey}:${now}`,
-      type: 'event_changed',
-      payload: {
-        eventId,
-        familyId: fam.id,
-        occurrenceKey,
-        title: `Date cancelled: ${eventTitle}`,
-        body: reason || `The ${dateLabel} session was cancelled.`,
-        link: `/e/${fam.slug}-${fam.code}?d=${dateLabel}`,
-      },
-    });
+    stmts.push(
+      rawDb
+        .prepare(
+          `INSERT INTO jobs (id, dedupe_key, type, payload_json, run_at, position, attempts, created_at, updated_at)
+           VALUES (?, ?, 'event_changed', ?, ?, 0, 0, ?, ?)
+           ON CONFLICT (dedupe_key) DO NOTHING`,
+        )
+        .bind(
+          randomId('job'),
+          `occ_cancel_push:${eventId}:${occurrenceKey}:${now}`,
+          JSON.stringify({
+            eventId,
+            familyId: fam.id,
+            occurrenceKey,
+            title: `Date cancelled: ${eventTitle}`,
+            body,
+            link: `/e/${fam.slug}-${fam.code}?d=${dateLabel}`,
+          }),
+          now,
+          now,
+          now,
+        ),
+    );
   }
+
+  return stmts;
 }
 
-export async function notifyOccurrenceUpdated(
-  db: AppDb,
+export function buildNotifyOccurrenceUpdatedStatements(
+  rawDb: D1Database,
   params: {
     eventId: string;
     fam: FamilyRow;
@@ -369,73 +579,86 @@ export async function notifyOccurrenceUpdated(
     venue: string | null;
     now: number;
   },
-) {
+): D1PreparedStatement[] {
   const { eventId, fam, occurrenceKey, title, startAt, venue, now } = params;
   const dateLabel = occurrenceKey.slice(0, 10);
   const startLabel = startAt ? formatDateTime(startAt) : dateLabel;
   const summary = `${startLabel}${venue ? ` · ${venue}` : ''}`;
-
-  await enqueueJob(db, {
-    dedupeKey: `occ_chg_push:${eventId}:${occurrenceKey}:${now}`,
-    type: 'event_changed',
-    payload: {
-      eventId,
-      familyId: fam.id,
-      occurrenceKey,
-      title: `Date updated: ${title}`,
-      body: summary,
-      link: `/e/${fam.slug}-${fam.code}?d=${dateLabel}`,
-    },
+  const expiresAt = now + EMAIL_DROP_AFTER_MS;
+  const htmlBody = renderEmailHtml({
+    title: `Session updated: ${title}`,
+    bodyParagraphs: [`The ${dateLabel} session has changed.`, `Updated details: ${summary}`],
   });
+  const textBody = `${title} (${dateLabel}) updated: ${startLabel}`;
 
-  const affected = await db
-    .select()
-    .from(submissions)
-    .where(
-      and(
-        eq(submissions.eventId, eventId),
-        eq(submissions.occurrenceKey, occurrenceKey),
-        sql`${submissions.status} IN ('pending_payment', 'proof_submitted', 'confirmed')`,
-      ),
-    );
-
-  for (const s of affected) {
-    if (s.userId) {
-      await createNotification(db, {
-        audienceType: 'person',
-        audienceId: s.userId,
-        type: 'event_changed',
-        title: `Date updated: ${title}`,
-        body: summary,
-        link: '/tickets',
-      });
-    }
-    if (s.email) {
-      await enqueueEmail(db, {
-        dedupeKey: `occ_chg_em:${s.id}:${now}`,
-        priority: 'transactional',
-        toEmail: s.email,
-        subject: `Date updated: ${title}`,
-        htmlBody: renderEmailHtml({
-          title: `Session updated: ${title}`,
-          bodyParagraphs: [
-            `The ${dateLabel} session has changed.`,
-            `Updated details: ${summary}`,
-          ],
+  return [
+    rawDb
+      .prepare(
+        `INSERT INTO jobs (id, dedupe_key, type, payload_json, run_at, position, attempts, created_at, updated_at)
+         VALUES (?, ?, 'event_changed', ?, ?, 0, 0, ?, ?)
+         ON CONFLICT (dedupe_key) DO NOTHING`,
+      )
+      .bind(
+        randomId('job'),
+        `occ_chg_push:${eventId}:${occurrenceKey}:${now}`,
+        JSON.stringify({
+          eventId,
+          familyId: fam.id,
+          occurrenceKey,
+          title: `Date updated: ${title}`,
+          body: summary,
+          link: `/e/${fam.slug}-${fam.code}?d=${dateLabel}`,
         }),
-        textBody: `${title} (${dateLabel}) updated: ${startLabel}`,
-      });
-    }
-  }
-}
-
-async function cancelSingleSubmission(db: AppDb, s: SubmissionRow, now: number) {
-  await db
-    .update(submissions)
-    .set({
-      status: 'cancelled',
-      refundToArrange: s.status === 'confirmed' && s.feeKobo > 0,
-      updatedAt: now,
-    })
-    .where(eq(submissions.id, s.id));
+        now,
+        now,
+        now,
+      ),
+    rawDb
+      .prepare(
+        `INSERT INTO notifications (id, audience_type, audience_id, type, title, body, link, created_at)
+         SELECT
+           'nt_' || lower(hex(randomblob(8))),
+           'person',
+           user_id,
+           'event_changed',
+           ?, ?, '/tickets', ?
+         FROM submissions
+         WHERE event_id = ?
+           AND occurrence_key = ?
+           AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
+           AND user_id IS NOT NULL`,
+      )
+      .bind(clip(`Date updated: ${title}`, 140), clip(summary, 500), now, eventId, occurrenceKey),
+    rawDb
+      .prepare(
+        `INSERT INTO email_queue (
+           id, dedupe_key, priority, to_email, subject, html_body, text_body,
+           attempts, expires_at, created_at, updated_at
+         )
+         SELECT
+           'em_' || lower(hex(randomblob(8))),
+           'occ_chg_em:' || id || ':' || ?,
+           'transactional',
+           lower(trim(email)),
+           ?, ?, ?, 0, ?, ?, ?
+         FROM submissions
+         WHERE event_id = ?
+           AND occurrence_key = ?
+           AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
+           AND email IS NOT NULL
+           AND trim(email) != ''
+         ON CONFLICT (dedupe_key) DO NOTHING`,
+      )
+      .bind(
+        String(now),
+        `Date updated: ${title}`,
+        htmlBody,
+        textBody,
+        expiresAt,
+        now,
+        now,
+        eventId,
+        occurrenceKey,
+      ),
+  ];
 }

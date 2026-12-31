@@ -16,6 +16,7 @@ export async function sendWebPushToSub(
   db: AppDb,
   subRow: { id: string; endpoint: string; p256dh: string; auth: string },
   payload: PushPayloadData,
+  opts?: { skipDelete?: boolean },
 ): Promise<'sent' | 'dead' | 'failed'> {
   if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) {
     return 'failed';
@@ -53,7 +54,9 @@ export async function sendWebPushToSub(
     });
 
     if (res.status === 404 || res.status === 410) {
-      await db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, subRow.id));
+      if (!opts?.skipDelete) {
+        await db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, subRow.id));
+      }
       return 'dead';
     }
     return res.ok ? 'sent' : 'failed';
