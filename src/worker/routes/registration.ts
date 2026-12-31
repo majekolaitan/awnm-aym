@@ -193,7 +193,14 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
     if (!rl.allowed) {
       return jsonError(c, 429, 'RATE_LIMITED', 'Too many registrations from this network. Try again later.');
     }
-    const okBot = await verifyTurnstile(c.env.TURNSTILE_SECRET, input.turnstileToken, ip);
+
+    // Skip Turnstile verification on localhost during development
+    const isLocalDev = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(c.get('origin'));
+
+    const okBot = isLocalDev
+      ? true
+      : await verifyTurnstile(c.env.TURNSTILE_SECRET, input.turnstileToken, ip);
+
     if (!okBot) {
       return jsonError(c, 400, 'BOT_CHECK_FAILED', 'Please complete the verification check.');
     }
@@ -296,7 +303,7 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
 
   // Check window & live availability first for friendly error message
   const avail = await getAvailability(db, evPub, occKey, null, now);
-  if (!avail.isOpen) {
+  if (!avail.isOpen && avail.closedReason !== 'This event is full.') {
     return jsonError(c, 409, 'REGISTRATION_CLOSED', avail.closedReason || 'Registration is closed.');
   }
   if (avail.placesLeft !== null && avail.placesLeft < normalizedAttendees.length) {

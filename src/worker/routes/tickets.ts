@@ -126,7 +126,12 @@ ticketRoutes.post('/tickets/find', async (c) => {
     return jsonError(c, 400, 'VALIDATION_ERROR', parsed.issues[0]?.message || 'Check your details.');
   }
 
-  const okBot = await verifyTurnstile(c.env.TURNSTILE_SECRET, parsed.output.turnstileToken, ip);
+  const isLocalDev = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(c.get('origin'));
+
+  const okBot = isLocalDev
+    ? true
+    : await verifyTurnstile(c.env.TURNSTILE_SECRET, parsed.output.turnstileToken, ip);
+
   if (!okBot) {
     return jsonError(c, 400, 'BOT_CHECK_FAILED', 'Please complete the verification check.');
   }
