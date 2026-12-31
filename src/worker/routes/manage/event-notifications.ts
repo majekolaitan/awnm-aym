@@ -254,7 +254,7 @@ export async function notifyEventBankChanged(
   ]);
 }
 
-export async function notifyEventScheduleChanged(
+export function buildEventScheduleChangedStatements(
   rawDb: D1Database,
   params: {
     eventId: string;
@@ -262,21 +262,42 @@ export async function notifyEventScheduleChanged(
     isSeries: boolean;
     title: string;
     startAt: number;
+    allDay?: boolean;
     venue: string;
     origin: string;
     now: number;
+    scheduleNote?: string;
+    requireEventExists?: boolean;
   },
-) {
-  const { eventId, fam, isSeries, title, startAt, venue, origin, now } = params;
+): D1PreparedStatement[] {
+  const {
+    eventId,
+    fam,
+    isSeries,
+    title,
+    startAt,
+    allDay = false,
+    venue,
+    origin,
+    now,
+    scheduleNote,
+    requireEventExists = false,
+  } = params;
   const link = `/e/${fam.slug}-${fam.code}`;
-  const summary = `${formatDateTime(startAt)}${venue ? ` · ${venue}` : ''}`;
+  const when = formatDateTime(startAt, 'Africa/Lagos', !allDay);
+  const baseSummary = `${when}${venue ? ` · ${venue}` : ''}`;
+  const summary = scheduleNote ? `${baseSummary} · ${scheduleNote}` : baseSummary;
   const expiresAt = now + EMAIL_DROP_AFTER_MS;
+  const bodyParagraphs = [
+    `The date, time or venue for ${title} has changed.`,
+    `Updated schedule: ${summary}`,
+  ];
+  if (isSeries) {
+    bodyParagraphs.push('Any upcoming registrations have been updated to the new schedule.');
+  }
   const htmlBody = renderEmailHtml({
     title: `Event updated: ${title}`,
-    bodyParagraphs: [
-      `The date, time or venue for ${title} has changed.`,
-      `Updated schedule: ${summary}`,
-    ],
+    bodyParagraphs,
     ctaLabel: 'View updated event',
     ctaUrl: `${origin}${link}`,
   });
@@ -290,14 +311,20 @@ export async function notifyEventScheduleChanged(
     link,
   });
 
-  await rawDb.batch([
+  const existsClause = requireEventExists
+    ? 'AND EXISTS (SELECT 1 FROM events WHERE id = ?)'
+    : '';
+  const existsBinds = requireEventExists ? [eventId] : [];
+
+  return [
     rawDb
       .prepare(
         `INSERT INTO jobs (id, dedupe_key, type, payload_json, run_at, position, attempts, created_at, updated_at)
-         VALUES (?, ?, 'event_changed', ?, ?, 0, 0, ?, ?)
+         SELECT ?, ?, 'event_changed', ?, ?, 0, 0, ?, ?
+         WHERE 1 = 1 ${existsClause}
          ON CONFLICT (dedupe_key) DO NOTHING`,
       )
-      .bind(randomId('job'), `ev_chg:${eventId}:${now}`, pushPayload, now, now, now),
+      .bind(randomId('job'), `ev_chg:${eventId}:${now}`, pushPayload, now, now, now, ...existsBinds),
     rawDb
       .prepare(
         `INSERT INTO notifications (id, audience_type, audience_id, type, title, body, link, created_at)
@@ -310,9 +337,17 @@ export async function notifyEventScheduleChanged(
          FROM submissions
          WHERE event_id = ?
            AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
-           AND user_id IS NOT NULL`,
+           AND user_id IS NOT NULL
+           ${existsClause}`,
       )
-      .bind(clip(`Event updated: ${title}`, 140), clip(summary, 500), clip(link, 300), now, eventId),
+      .bind(
+        clip(`Event updated: ${title}`, 140),
+        clip(summary, 500),
+        clip(link, 300),
+        now,
+        eventId,
+        ...existsBinds,
+      ),
     rawDb
       .prepare(
         `INSERT INTO email_queue (
@@ -330,10 +365,39 @@ export async function notifyEventScheduleChanged(
            AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
            AND email IS NOT NULL
            AND trim(email) != ''
+           ${existsClause}
          ON CONFLICT (dedupe_key) DO NOTHING`,
       )
-      .bind(String(now), `Event updated: ${title}`, htmlBody, textBody, expiresAt, now, now, eventId),
-  ]);
+      .bind(
+        String(now),
+        `Event updated: ${title}`,
+        htmlBody,
+        textBody,
+        expiresAt,
+        now,
+        now,
+        eventId,
+        ...existsBinds,
+      ),
+  ];
+}
+
+export async function notifyEventScheduleChanged(
+  rawDb: D1Database,
+  params: {
+    eventId: string;
+    fam: FamilyRow;
+    isSeries: boolean;
+    title: string;
+    startAt: number;
+    allDay?: boolean;
+    venue: string;
+    origin: string;
+    now: number;
+    scheduleNote?: string;
+  },
+) {
+  await rawDb.batch(buildEventScheduleChangedStatements(rawDb, params));
 }
 
 export function buildCancelAndNotifyEventStatements(

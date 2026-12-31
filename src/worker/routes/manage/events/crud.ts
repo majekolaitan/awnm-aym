@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import { DEFAULT_HOLD_HOURS } from '../../../../shared/constants';
@@ -8,6 +8,7 @@ import {
   canManageUnitRegistrations,
   isMissionAdmin,
 } from '../../../../shared/permissions';
+import { describeRule } from '../../../../shared/recurrence';
 import { eventWriteSchema } from '../../../../shared/schemas';
 import { jsonError, type AppEnv } from '../../../auth/middleware';
 import { events, eventFamilies } from '../../../db/schema';
@@ -35,7 +36,10 @@ import {
 } from '../shared';
 import {
   auditClashOverride,
+  buildEventUpdateStatement,
+  buildKeyRemapStatements,
   insertEventFamilyWithRetry,
+  planWholeSeriesScheduleMigration,
   validateNewEventDomain,
 } from './helpers';
 
@@ -163,7 +167,7 @@ eventCrudRoutes.post('/events', async (c) => {
   return c.json({ id: eventId, code, slug }, 201);
 });
 
-// Update event (optimistic concurrency + change notifications + bank change notifications)
+// Update event (optimistic concurrency + series key migration + notifications)
 eventCrudRoutes.put('/events/:id', async (c) => {
   const db = c.get('db');
   const user = c.get('user')!;
@@ -198,6 +202,11 @@ eventCrudRoutes.put('/events/:id', async (c) => {
       'This event was changed by someone else. Reload and try again.',
     );
   }
+  if (input.endAt <= input.startAt) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'End time must be after start time.', {
+      endAt: 'End time must be after start time.',
+    });
+  }
 
   // Published one-off cannot become a series, or series a one-off
   if (existing.status === 'published') {
@@ -222,53 +231,115 @@ eventCrudRoutes.put('/events/:id', async (c) => {
     return jsonError(c, 400, 'VALIDATION_ERROR', regWindowErr);
   }
 
-  const now = Date.now();
-  const feeKobo = input.registration.feeNaira * 100;
-  const dateOrVenueChanged =
-    existing.startAt !== input.startAt ||
-    existing.endAt !== input.endAt ||
-    existing.venue !== (input.onlineOnly ? '' : input.venue);
-  const scheduleChanged =
-    existing.startAt !== input.startAt ||
-    existing.endAt !== input.endAt ||
-    existing.recurrenceJson !== (input.recurrence ? JSON.stringify(input.recurrence) : null);
-  const bankChanged =
-    existing.bankAccountNumber !== (input.bank?.accountNumber ?? null) ||
-    existing.bankName !== (input.bank?.bankName ?? null) ||
-    existing.bankAccountName !== (input.bank?.accountName ?? null);
-  const firstPublish = existing.status === 'draft' && input.status === 'published';
-
-  await db
-    .update(events)
-    .set({
-      ...eventContentFields(input, contactPhone, feeKobo),
-      timezone: input.timezone,
-      status: existing.status === 'hidden' ? 'hidden' : input.status,
-      notifyMembers: input.notifyMembers,
-      notifiedAt: existing.notifiedAt ?? (firstPublish && input.notifyMembers ? now : null),
-      regHoldHours: feeKobo > 0 ? input.registration.holdHours : null,
-      version: existing.version + 1,
-      updatedAt: now,
-    })
-    .where(and(eq(events.id, id), eq(events.version, existing.version)));
-
   const fam = await db
     .select()
     .from(eventFamilies)
     .where(eq(eventFamilies.id, existing.familyId))
     .get();
 
-  if (input.clashOverride && input.status === 'published') {
-    await auditClashOverride(
-      db,
-      user,
+  const now = Date.now();
+  const feeKobo = input.registration.feeNaira * 100;
+  const nextRecurrenceJson = input.recurrence ? JSON.stringify(input.recurrence) : null;
+  const scheduleChanged =
+    existing.startAt !== input.startAt ||
+    existing.endAt !== input.endAt ||
+    existing.allDay !== input.allDay ||
+    existing.recurrenceJson !== nextRecurrenceJson;
+  const dateOrVenueChanged =
+    scheduleChanged ||
+    existing.onlineOnly !== input.onlineOnly ||
+    existing.venue !== (input.onlineOnly ? '' : input.venue);
+  const bankChanged =
+    existing.bankAccountNumber !== (input.bank?.accountNumber ?? null) ||
+    existing.bankName !== (input.bank?.bankName ?? null) ||
+    existing.bankAccountName !== (input.bank?.accountName ?? null);
+  const firstPublish = existing.status === 'draft' && input.status === 'published';
+
+  // Verify and plan occurrenceKey migration for whole-series schedule edits
+  let subKeyMap: Record<string, string> = {};
+  let excKeyMap: Record<string, string> = {};
+  if (
+    fam &&
+    existing.status !== 'draft' &&
+    existing.recurrenceJson !== null &&
+    nextRecurrenceJson !== null &&
+    scheduleChanged
+  ) {
+    const plan = await planWholeSeriesScheduleMigration(db, {
+      existing,
+      fam,
+      candidateStartAt: input.startAt,
+      candidateEndAt: input.endAt,
+      candidateAllDay: input.allDay,
+      candidateRecurrenceJson: nextRecurrenceJson,
+      now,
+    });
+    if (!plan.ok) {
+      return jsonError(c, 409, 'CONFLICT', plan.message);
+    }
+    subKeyMap = plan.subKeyMap;
+    excKeyMap = plan.excKeyMap;
+  }
+
+  const nextVersion = existing.version + 1;
+  const rawDb = c.env.DB;
+  const batchStmts: D1PreparedStatement[] = [
+    buildEventUpdateStatement(rawDb, {
       id,
-      `Updated "${input.title}" with clash warning acknowledged`,
+      expectedVersion: existing.version,
+      input,
+      contactPhone,
+      feeKobo,
+      timezone: input.timezone,
+      status: existing.status === 'hidden' ? 'hidden' : input.status,
+      notifiedAt: existing.notifiedAt ?? (firstPublish && input.notifyMembers ? now : null),
+      now,
+    }),
+    ...buildKeyRemapStatements(rawDb, {
+      eventId: id,
+      subKeyMap,
+      excKeyMap,
+      updatedAt: now,
+      guardVersion: nextVersion,
+    }),
+  ];
+
+  if (input.clashOverride && input.status === 'published') {
+    batchStmts.push(
+      rawDb
+        .prepare(
+          `INSERT INTO audit_log (id, actor_user_id, actor_label, action, target_type, target_id, details, created_at)
+           SELECT ?, ?, ?, 'clash_override', 'event', ?, ?, ?
+           WHERE EXISTS (
+             SELECT 1 FROM events WHERE id = ? AND version = ? AND updated_at = ?
+           )`,
+        )
+        .bind(
+          randomId('aud'),
+          user.id,
+          user.email,
+          id,
+          `Updated "${input.title}" with clash warning acknowledged`,
+          now,
+          id,
+          nextVersion,
+          now,
+        ),
+    );
+  }
+
+  const [updateResult] = await rawDb.batch(batchStmts);
+  if (!updateResult?.meta?.changes || updateResult.meta.changes === 0) {
+    return jsonError(
+      c,
+      409,
+      'STALE_VERSION',
+      'This event was changed by someone else. Reload and try again.',
     );
   }
 
   if (bankChanged && existing.status === 'published') {
-    await notifyEventBankChanged(c.env.DB, {
+    await notifyEventBankChanged(rawDb, {
       actor: user,
       unit,
       eventId: id,
@@ -278,15 +349,17 @@ eventCrudRoutes.put('/events/:id', async (c) => {
   }
 
   if (existing.status === 'published' && dateOrVenueChanged && fam) {
-    await notifyEventScheduleChanged(c.env.DB, {
+    await notifyEventScheduleChanged(rawDb, {
       eventId: id,
       fam,
       isSeries: existing.recurrenceJson !== null,
       title: input.title,
       startAt: input.startAt,
-      venue: input.venue,
+      allDay: input.allDay,
+      venue: input.onlineOnly ? 'Online' : input.venue,
       origin: c.get('origin'),
       now,
+      scheduleNote: input.recurrence ? describeRule(input.recurrence, input.startAt) : undefined,
     });
   }
 
@@ -295,7 +368,7 @@ eventCrudRoutes.put('/events/:id', async (c) => {
       if (existing.status === 'published' && scheduleChanged && fam) {
         const updatedRow = await db.select().from(events).where(eq(events.id, id)).get();
         if (updatedRow) {
-          await notifyOverlapLeaders(c.env.DB, db, allUnits, mapPublicEvent(updatedRow, fam, []));
+          await notifyOverlapLeaders(rawDb, db, allUnits, mapPublicEvent(updatedRow, fam, []));
         }
       }
       await refreshCatalogue(c.env.CATALOGUE);
@@ -303,7 +376,7 @@ eventCrudRoutes.put('/events/:id', async (c) => {
     })(),
   );
 
-  return c.json({ ok: true, version: existing.version + 1 });
+  return c.json({ ok: true, version: nextVersion });
 });
 
 // Delete draft only (published cannot be deleted)

@@ -7,7 +7,7 @@ import {
   normalizeNigerianPhone,
 } from '../../../../shared/format';
 import { canManageUnitEvents } from '../../../../shared/permissions';
-import { dayBeforeDateKey, expand } from '../../../../shared/recurrence';
+import { dayBeforeDateKey, describeRule } from '../../../../shared/recurrence';
 import { eventExceptionWriteSchema, eventWriteSchema } from '../../../../shared/schemas';
 import { jsonError, type AppEnv } from '../../../auth/middleware';
 import { events, eventFamilies, exceptions, submissions } from '../../../db/schema';
@@ -16,53 +16,22 @@ import { mapPublicEvent } from '../../../services/events';
 import { refreshCatalogue, wakeSender } from '../../../services/notify';
 import {
   buildCancelAndNotifyOccurrenceStatements,
+  buildEventScheduleChangedStatements,
   buildNotifyOccurrenceUpdatedStatements,
+  notifyEventBankChanged,
+  notifyEventScheduleChanged,
   notifyOverlapLeaders,
 } from '../event-notifications';
-import { eventContentFields, getAllUnits } from '../shared';
-import { auditClashOverride, buildMovedOccurrence } from './helpers';
+import { getAllUnits } from '../shared';
+import {
+  buildEventUpdateStatement,
+  buildKeyRemapStatements,
+  buildMovedOccurrence,
+  expandOriginalDateToKeyMap,
+  planWholeSeriesScheduleMigration,
+} from './helpers';
 
 export const eventSeriesRoutes = new Hono<AppEnv>();
-
-function expandDatesForSplit(
-  candidatePub: ReturnType<typeof mapPublicEvent>,
-  inputStartAt: number,
-  splitDate: string,
-  futureLive: ReadonlyArray<{ occurrenceKey: string }>,
-  oldExcs: ReadonlyArray<typeof exceptions.$inferSelect>,
-): Map<string, string> {
-  // Expand across chunked 185-day windows up to the furthest live registration / exception (max 2 years)
-  let maxTargetMs = inputStartAt + 185 * 86400000;
-  for (const r of futureLive) {
-    const dk = r.occurrenceKey.slice(0, 10);
-    const parsedMs = Date.parse(`${dk}T00:00:00Z`);
-    if (!Number.isNaN(parsedMs) && parsedMs + 7 * 86400000 > maxTargetMs) {
-      maxTargetMs = Math.min(inputStartAt + 730 * 86400000, parsedMs + 7 * 86400000);
-    }
-  }
-  for (const ex of oldExcs) {
-    const dk = ex.occurrenceKey.slice(0, 10);
-    if (dk < splitDate) continue;
-    const parsedMs = Date.parse(`${dk}T00:00:00Z`);
-    if (!Number.isNaN(parsedMs) && parsedMs + 7 * 86400000 > maxTargetMs) {
-      maxTargetMs = Math.min(inputStartAt + 730 * 86400000, parsedMs + 7 * 86400000);
-    }
-  }
-
-  const newDates = new Map<string, string>();
-  let cursor = inputStartAt - 86400000;
-  while (cursor < maxTargetMs) {
-    const windowEnd = Math.min(maxTargetMs, cursor + 185 * 86400000);
-    const chunk = expand(candidatePub, [], cursor, windowEnd);
-    for (const o of chunk) {
-      if (o.originalDate >= splitDate) {
-        newDates.set(o.originalDate, o.occurrenceKey);
-      }
-    }
-    cursor = windowEnd;
-  }
-  return newDates;
-}
 
 function buildSplitDateMapJson(newDates: Map<string, string>, splitDate: string): string {
   const mapObj: Record<string, string> = {};
@@ -227,6 +196,9 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
   if (!existing || !existing.recurrenceJson) {
     return jsonError(c, 404, 'NOT_FOUND', 'Series not found.');
   }
+  if (existing.status === 'cancelled') {
+    return jsonError(c, 409, 'CONFLICT', 'A cancelled series cannot be edited.');
+  }
 
   const allUnits = await getAllUnits(db);
   const unit = allUnits.find((u) => u.id === existing.unitId);
@@ -249,6 +221,12 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
     return jsonError(c, 400, 'VALIDATION_ERROR', 'Provide valid series details.');
   }
   const input = parsed.output;
+  if (input.endAt <= input.startAt) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'End time must be after start time.', {
+      endAt: 'End time must be after start time.',
+    });
+  }
+
   const now = Date.now();
   const fam = await db
     .select()
@@ -259,35 +237,130 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
 
   const contactPhone = normalizeNigerianPhone(input.contactPhone) ?? existing.contactPhone;
   const feeKobo = input.registration.feeNaira * 100;
+  const nextRecurrenceJson = JSON.stringify(input.recurrence);
+  const scheduleChanged =
+    existing.startAt !== input.startAt ||
+    existing.endAt !== input.endAt ||
+    existing.allDay !== input.allDay ||
+    existing.recurrenceJson !== nextRecurrenceJson;
+  const dateOrVenueChanged =
+    scheduleChanged ||
+    existing.onlineOnly !== input.onlineOnly ||
+    existing.venue !== (input.onlineOnly ? '' : input.venue);
+  const bankChanged =
+    existing.bankAccountNumber !== (input.bank?.accountNumber ?? null) ||
+    existing.bankName !== (input.bank?.bankName ?? null) ||
+    existing.bankAccountName !== (input.bank?.accountName ?? null);
+  const rawDb = c.env.DB;
 
   // On the first occurrence, "This and following" edits the whole series (Spec §6)
   const firstDateKey = formatLagosDateKey(existing.startAt);
   if (splitDate <= firstDateKey) {
-    await db
-      .update(events)
-      .set({
-        ...eventContentFields(input, contactPhone, feeKobo),
+    let subKeyMap: Record<string, string> = {};
+    let excKeyMap: Record<string, string> = {};
+    if (existing.status !== 'draft' && scheduleChanged) {
+      const plan = await planWholeSeriesScheduleMigration(db, {
+        existing,
+        fam,
+        candidateStartAt: input.startAt,
+        candidateEndAt: input.endAt,
+        candidateAllDay: input.allDay,
+        candidateRecurrenceJson: nextRecurrenceJson,
+        now,
+      });
+      if (!plan.ok) {
+        return jsonError(c, 409, 'CONFLICT', plan.message);
+      }
+      subKeyMap = plan.subKeyMap;
+      excKeyMap = plan.excKeyMap;
+    }
+
+    const nextVersion = existing.version + 1;
+    const batchStmts: D1PreparedStatement[] = [
+      buildEventUpdateStatement(rawDb, {
+        id,
+        expectedVersion: existing.version,
+        input,
+        contactPhone,
+        feeKobo,
         timezone: 'Africa/Lagos',
-        regHoldHours: feeKobo > 0 ? input.registration.holdHours : null,
-        version: existing.version + 1,
+        status: existing.status,
+        notifiedAt: existing.notifiedAt,
+        now,
+      }),
+      ...buildKeyRemapStatements(rawDb, {
+        eventId: id,
+        subKeyMap,
+        excKeyMap,
         updatedAt: now,
-      })
-      .where(eq(events.id, id));
+        guardVersion: nextVersion,
+      }),
+    ];
 
     if (rawBody.clashOverride) {
-      await auditClashOverride(
-        db,
-        user,
-        id,
-        `Updated whole series from first occurrence (${splitDate}) with clash warning acknowledged`,
+      batchStmts.push(
+        rawDb
+          .prepare(
+            `INSERT INTO audit_log (id, actor_user_id, actor_label, action, target_type, target_id, details, created_at)
+             SELECT ?, ?, ?, 'clash_override', 'event', ?, ?, ?
+             WHERE EXISTS (
+               SELECT 1 FROM events WHERE id = ? AND version = ? AND updated_at = ?
+             )`,
+          )
+          .bind(
+            randomId('aud'),
+            user.id,
+            user.email,
+            id,
+            `Updated whole series from first occurrence (${splitDate}) with clash warning acknowledged`,
+            now,
+            id,
+            nextVersion,
+            now,
+          ),
       );
+    }
+
+    const [updateResult] = await rawDb.batch(batchStmts);
+    if (!updateResult?.meta?.changes || updateResult.meta.changes === 0) {
+      return jsonError(
+        c,
+        409,
+        'STALE_VERSION',
+        'This series was changed by someone else. Reload and try again.',
+      );
+    }
+
+    if (bankChanged && existing.status === 'published') {
+      await notifyEventBankChanged(rawDb, {
+        actor: user,
+        unit,
+        eventId: id,
+        title: input.title,
+        now,
+      });
+    }
+
+    if (existing.status === 'published' && dateOrVenueChanged) {
+      await notifyEventScheduleChanged(rawDb, {
+        eventId: id,
+        fam,
+        isSeries: true,
+        title: input.title,
+        startAt: input.startAt,
+        allDay: input.allDay,
+        venue: input.onlineOnly ? 'Online' : input.venue,
+        origin: c.get('origin'),
+        now,
+        scheduleNote: describeRule(input.recurrence, input.startAt),
+      });
     }
 
     c.executionCtx.waitUntil(
       (async () => {
         const updatedRow = await db.select().from(events).where(eq(events.id, id)).get();
         if (updatedRow) {
-          await notifyOverlapLeaders(c.env.DB, db, allUnits, mapPublicEvent(updatedRow, fam, []));
+          await notifyOverlapLeaders(rawDb, db, allUnits, mapPublicEvent(updatedRow, fam, []));
         }
         await refreshCatalogue(c.env.CATALOGUE);
         await wakeSender(c.env.SENDER);
@@ -307,15 +380,10 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
       { startAt: `Must be on or after ${splitDate}.` },
     );
   }
-  if (input.endAt <= input.startAt) {
-    return jsonError(c, 400, 'VALIDATION_ERROR', 'End time must be after start time.', {
-      endAt: 'End time must be after start time.',
-    });
-  }
 
   // Block removing future dates that have live registrations
   const futureLive = await db
-    .select({ occurrenceKey: submissions.occurrenceKey })
+    .selectDistinct({ occurrenceKey: submissions.occurrenceKey })
     .from(submissions)
     .where(
       and(
@@ -332,7 +400,8 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
       id: newEventId,
       startAt: input.startAt,
       endAt: input.endAt,
-      recurrenceJson: JSON.stringify(input.recurrence),
+      allDay: input.allDay,
+      recurrenceJson: nextRecurrenceJson,
       seriesEndDate: null,
     },
     fam,
@@ -340,7 +409,13 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
   );
 
   const oldExcs = await db.select().from(exceptions).where(eq(exceptions.eventId, id));
-  const newDates = expandDatesForSplit(candidatePub, input.startAt, splitDate, futureLive, oldExcs);
+  const newDates = expandOriginalDateToKeyMap(
+    candidatePub,
+    splitDate,
+    input.startAt,
+    futureLive,
+    oldExcs,
+  );
 
   for (const r of futureLive) {
     const dKey = r.occurrenceKey.slice(0, 10);
@@ -357,10 +432,9 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
   const endOldDate = dayBeforeDateKey(splitDate);
   const dateMapJson = buildSplitDateMapJson(newDates, splitDate);
   const nextVersion = existing.version + 1;
-  const rawDb = c.env.DB;
 
   // Execute series truncation, new segment insert, submission/exception remapping,
-  // and optional audit log atomically in one set-based D1 batch.
+  // notifications, and optional audit log atomically in one set-based D1 batch.
   const batchStmts: D1PreparedStatement[] = [
     rawDb
       .prepare(
@@ -420,7 +494,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
         input.contactName,
         contactPhone,
         input.flyerKey,
-        input.recurrence ? JSON.stringify(input.recurrence) : null,
+        nextRecurrenceJson,
         id,
         JSON.stringify(input.reminders),
         existing.notifiedAt,
@@ -498,6 +572,24 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
           now,
           newEventId,
         ),
+    );
+  }
+
+  if (dateOrVenueChanged) {
+    batchStmts.push(
+      ...buildEventScheduleChangedStatements(rawDb, {
+        eventId: newEventId,
+        fam,
+        isSeries: true,
+        title: input.title,
+        startAt: input.startAt,
+        allDay: input.allDay,
+        venue: input.onlineOnly ? 'Online' : input.venue,
+        origin: c.get('origin'),
+        now,
+        scheduleNote: describeRule(input.recurrence, input.startAt),
+        requireEventExists: true,
+      }),
     );
   }
 
