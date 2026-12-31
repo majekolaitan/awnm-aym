@@ -1,0 +1,238 @@
+import { useEffect, useMemo, useState } from 'preact/hooks';
+import { isAnyLeader } from '@shared/permissions';
+import type { AvailabilityInfo, PublicEvent, TicketSummary } from '@shared/types';
+import { useApp } from '../../context';
+import { ApiError, apiRequest, createIdempotencyKey } from '../../lib/api';
+import { deleteDraft, getDraft, saveDraft, saveTickets } from '../../lib/idb';
+import { markUserRegistered } from '../../lib/install';
+import {
+  buildTicketSummaries,
+  emptyAttendee,
+  getOccurrenceDisplay,
+  isEffectiveUnder18,
+  resolveSelectedOccurrence,
+  type AttendeeDraft,
+  type RegistrationMode,
+  type RegResult,
+} from './types';
+
+interface SavedRegDraft {
+  mode: RegistrationMode;
+  email: string;
+  phone: string;
+  churchLabel: string;
+  attendees: AttendeeDraft[];
+  idemKey: string;
+}
+
+export function useRegisterForm(code?: string) {
+  const { profile, units, showToast } = useApp();
+  const { occParam, eventIdParam } = useMemo(() => {
+    const p = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
+    return { occParam: p.get('occ') || 'single', eventIdParam: p.get('eventId') || '' };
+  }, []);
+
+  const draftKey = `reg_${code ?? ''}_${occParam}`;
+
+  const [event, setEvent] = useState<PublicEvent | null>(null);
+  const [availability, setAvailability] = useState<AvailabilityInfo | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [mode, setMode] = useState<RegistrationMode>(profile ? 'self' : 'guest');
+  const [email, setEmail] = useState(profile?.email ?? '');
+  const [phone, setPhone] = useState(profile?.phone ?? '');
+  const [churchLabel, setChurchLabel] = useState('');
+  const [attendees, setAttendees] = useState<AttendeeDraft[]>([
+    emptyAttendee(profile ? { name: profile.fullName, phone: profile.phone } : undefined),
+  ]);
+  const [privacyConsent, setPrivacyConsent] = useState(false);
+  const [groupConsent, setGroupConsent] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [idemKey, setIdemKey] = useState(() => createIdempotencyKey());
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [result, setResult] = useState<RegResult | null>(null);
+  const [submittedTickets, setSubmittedTickets] = useState<TicketSummary[]>([]);
+
+  const selectedOccurrence = useMemo(
+    () => resolveSelectedOccurrence(event, occParam),
+    [event, occParam],
+  );
+
+  // Load event + availability
+  useEffect(() => {
+    if (!code) return;
+    void (async () => {
+      try {
+        const qs = new URLSearchParams({ occ: occParam });
+        if (eventIdParam) qs.set('eventId', eventIdParam);
+        const res = await apiRequest<{ event: PublicEvent; availability: AvailabilityInfo }>(
+          `/api/events/${encodeURIComponent(code)}?${qs.toString()}`,
+        );
+        setEvent(res.event);
+        setAvailability(res.availability);
+      } catch (err) {
+        setLoadError(err instanceof Error ? err.message : 'Could not load event.');
+      }
+    })();
+  }, [code, occParam, eventIdParam]);
+
+  // Restore unsent draft from IndexedDB (poor-network resilience)
+  useEffect(() => {
+    void (async () => {
+      const saved = await getDraft<SavedRegDraft>(draftKey);
+      if (saved && saved.attendees.length > 0) {
+        setMode(profile ? saved.mode : 'guest');
+        setEmail(saved.email || profile?.email || '');
+        setPhone(saved.phone || profile?.phone || '');
+        setChurchLabel(saved.churchLabel || '');
+        setAttendees(saved.attendees);
+        if (saved.idemKey) setIdemKey(saved.idemKey);
+      } else if (profile) {
+        setMode('self');
+        setEmail(profile.email);
+        setPhone(profile.phone);
+        const ch = units.find((u) => u.id === profile.churchId);
+        setChurchLabel(ch?.name || profile.churchOther || '');
+        setAttendees([emptyAttendee({ name: profile.fullName, phone: profile.phone })]);
+      }
+    })();
+  }, [draftKey, profile, units]);
+
+  // Persist unsent draft on change
+  useEffect(() => {
+    if (result) return;
+    void saveDraft(draftKey, { mode, email, phone, churchLabel, attendees, idemKey });
+  }, [draftKey, mode, email, phone, churchLabel, attendees, idemKey, result]);
+
+  const updateAttendee = (idx: number, patch: Partial<AttendeeDraft>) => {
+    setAttendees((prev) => prev.map((a, i) => (i === idx ? { ...a, ...patch } : a)));
+  };
+
+  const addAttendee = () => {
+    setAttendees((prev) => [...prev, emptyAttendee()]);
+  };
+
+  const removeAttendee = (idx: number) => {
+    setAttendees((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleModeChange = (nextMode: 'self' | 'group') => {
+    setMode(nextMode);
+    if (nextMode === 'self' && profile) {
+      setAttendees([emptyAttendee({ name: profile.fullName, phone: profile.phone })]);
+    }
+  };
+
+  const occDisplay = event ? getOccurrenceDisplay(event, selectedOccurrence, units) : null;
+
+  const handleSubmit = async (e: Event) => {
+    e.preventDefault();
+    if (!event || !code || !occDisplay) return;
+    setSubmitError(null);
+    setFieldErrors({});
+    setSubmitting(true);
+
+    try {
+      const payload = {
+        occurrenceKey: event.recurrence ? occParam : 'single',
+        mode,
+        email,
+        phone,
+        churchLabel,
+        attendees: attendees.map((a) => ({
+          ...a,
+          under18: mode === 'self' ? false : isEffectiveUnder18(a),
+        })),
+        privacyConsent: privacyConsent as true,
+        groupConsent: mode === 'group' ? groupConsent : undefined,
+        turnstileToken: !profile ? turnstileToken : undefined,
+      };
+
+      const res = await apiRequest<RegResult>(
+        `/api/events/${encodeURIComponent(code)}/registrations`,
+        {
+          method: 'POST',
+          idempotencyKey: idemKey,
+          body: JSON.stringify(payload),
+        },
+      );
+
+      setSubmittedTickets(
+        buildTicketSummaries({ event, occ: occDisplay, occParam, attendees, mode, result: res }),
+      );
+      setResult(res);
+      markUserRegistered();
+      await deleteDraft(draftKey);
+      setIdemKey(createIdempotencyKey());
+
+      await saveTickets(
+        buildTicketSummaries({
+          event,
+          occ: occDisplay,
+          occParam,
+          attendees,
+          mode,
+          result: res,
+          includeLocalMeta: true,
+        }),
+      );
+      showToast(res.status === 'confirmed' ? 'Registration confirmed.' : 'Registration saved.');
+    } catch (err) {
+      if (err instanceof ApiError && err.fields) {
+        setFieldErrors(err.fields);
+        const firstKey = Object.keys(err.fields)[0];
+        if (firstKey) {
+          const el =
+            document.getElementById(firstKey) ||
+            document.querySelector<HTMLElement>('[aria-invalid="true"]');
+          el?.focus();
+        }
+      }
+      setSubmitError(err instanceof Error ? err.message : 'Could not submit registration.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const requiresMember = Boolean(event && event.registration.eligibility === 'members' && !profile);
+  const requiresLeader = Boolean(
+    event &&
+      event.registration.eligibility === 'leaders' &&
+      (!profile || !isAnyLeader(profile.assignments, profile.isSuperAdmin)),
+  );
+
+  return {
+    profile,
+    event,
+    availability,
+    loadError,
+    occDisplay,
+    mode,
+    handleModeChange,
+    email,
+    setEmail,
+    phone,
+    setPhone,
+    churchLabel,
+    setChurchLabel,
+    attendees,
+    updateAttendee,
+    addAttendee,
+    removeAttendee,
+    privacyConsent,
+    setPrivacyConsent,
+    groupConsent,
+    setGroupConsent,
+    setTurnstileToken,
+    submitting,
+    submitError,
+    fieldErrors,
+    result,
+    submittedTickets,
+    requiresMember,
+    requiresLeader,
+    handleSubmit,
+  };
+}
