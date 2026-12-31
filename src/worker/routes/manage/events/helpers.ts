@@ -23,27 +23,59 @@ const MS_PER_DAY = 86400000;
 const MAX_LOOKAHEAD_DAYS = 730;
 const OCC_KEY_GLOB = '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]';
 
-export function validateNewEventDomain(
+export function validateEventDomain(
   input: EventWriteInput,
-): { ok: true; contactPhone: string; feeKobo: number } | { ok: false; message: string } {
+):
+  | { ok: true; contactPhone: string; feeKobo: number }
+  | { ok: false; message: string; fields?: Record<string, string> } {
   if (input.endAt <= input.startAt) {
-    return { ok: false, message: 'End time must be after start time.' };
+    return {
+      ok: false,
+      message: 'End time must be after start time.',
+      fields: { endAt: 'End time must be after start time.' },
+    };
   }
   if (input.endAt - input.startAt > MAX_EVENT_DURATION_DAYS * MS_PER_DAY) {
-    return { ok: false, message: 'An event cannot last more than 31 days.' };
+    return {
+      ok: false,
+      message: 'An event cannot last more than 31 days.',
+      fields: { endAt: 'An event cannot last more than 31 days.' },
+    };
   }
   if (input.onlineOnly && (!input.onlineLink || !isValidHttpUrl(input.onlineLink))) {
-    return { ok: false, message: 'Online-only events need an https link.' };
+    return {
+      ok: false,
+      message: 'Online-only events need an https link.',
+      fields: { onlineLink: 'Enter a valid https:// link.' },
+    };
+  }
+  if (!input.onlineOnly && input.onlineLink && !isValidHttpUrl(input.onlineLink)) {
+    return {
+      ok: false,
+      message: 'Online link must start with https://.',
+      fields: { onlineLink: 'Enter a valid https:// link.' },
+    };
   }
   if (!input.onlineOnly && (!input.venue || !input.town)) {
-    return { ok: false, message: 'Enter venue and town, or tick Online only.' };
+    const fields: Record<string, string> = {};
+    if (!input.venue) fields['venue'] = 'Enter a venue.';
+    if (!input.town) fields['town'] = 'Enter a town.';
+    return {
+      ok: false,
+      message: 'Enter venue and town, or tick Online only.',
+      fields,
+    };
   }
   if (input.recurrence && input.timezone !== 'Africa/Lagos') {
     return { ok: false, message: 'Recurring series use Africa/Lagos time only.' };
   }
   const contactPhone = normalizeNigerianPhone(input.contactPhone);
   if (!contactPhone) {
-    return { ok: false, message: 'Enter a valid contact phone number.' };
+    return {
+      ok: false,
+      message: 'Enter a valid contact phone number.',
+      fields: { contactPhone: 'Enter a valid Nigerian phone number.' },
+    };
   }
   const regWindowErr = validateRegistrationWindow(input);
   if (regWindowErr) {
@@ -51,7 +83,15 @@ export function validateNewEventDomain(
   }
   const feeKobo = input.registration.feeNaira * 100;
   if (input.registration.enabled && feeKobo > 0 && !input.bank) {
-    return { ok: false, message: 'Add bank account details for a paid event.' };
+    return {
+      ok: false,
+      message: 'Add bank account details for a paid event.',
+      fields: {
+        'bank.bankName': 'Bank name is required for paid events.',
+        'bank.accountName': 'Account name is required for paid events.',
+        'bank.accountNumber': '10-digit account number is required for paid events.',
+      },
+    };
   }
   return { ok: true, contactPhone, feeKobo };
 }

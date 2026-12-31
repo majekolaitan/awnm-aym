@@ -355,7 +355,8 @@ export function buildEventPayload(
       groupMaxSize: Math.max(1, Math.min(50, Number(form.groupMaxSize) || 30)),
     },
     bank:
-      fee > 0 && form.bankName && form.accountName && form.accountNumber
+      fee > 0 &&
+      (form.bankName.trim() || form.accountName.trim() || form.accountNumber.trim())
         ? {
             bankName: form.bankName,
             accountName: form.accountName,

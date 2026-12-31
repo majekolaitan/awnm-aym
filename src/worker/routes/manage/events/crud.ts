@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import { DEFAULT_HOLD_HOURS } from '../../../../shared/constants';
-import { normalizeNigerianPhone, slugify } from '../../../../shared/format';
+import { slugify } from '../../../../shared/format';
 import {
   canManageUnitEvents,
   canManageUnitRegistrations,
@@ -32,7 +32,6 @@ import {
   getAllUnits,
   hasActiveLeader,
   loadEventWithUnit,
-  validateRegistrationWindow,
 } from '../shared';
 import {
   auditClashOverride,
@@ -40,7 +39,7 @@ import {
   buildKeyRemapStatements,
   insertEventFamilyWithRetry,
   planWholeSeriesScheduleMigration,
-  validateNewEventDomain,
+  validateEventDomain,
 } from './helpers';
 
 export const eventCrudRoutes = new Hono<AppEnv>();
@@ -91,9 +90,9 @@ eventCrudRoutes.post('/events', async (c) => {
     return jsonError(c, 403, 'FORBIDDEN', 'You can only publish for units you lead.');
   }
 
-  const domain = validateNewEventDomain(input);
+  const domain = validateEventDomain(input);
   if (!domain.ok) {
-    return jsonError(c, 400, 'VALIDATION_ERROR', domain.message);
+    return jsonError(c, 400, 'VALIDATION_ERROR', domain.message, domain.fields);
   }
   const { contactPhone, feeKobo } = domain;
 
@@ -190,7 +189,13 @@ eventCrudRoutes.put('/events/:id', async (c) => {
 
   const parsed = v.safeParse(eventWriteSchema, await c.req.json().catch(() => ({})));
   if (!parsed.success) {
-    return jsonError(c, 400, 'VALIDATION_ERROR', parsed.issues[0]?.message || 'Check your inputs.');
+    return jsonError(
+      c,
+      400,
+      'VALIDATION_ERROR',
+      parsed.issues[0]?.message || 'Check your inputs.',
+      extractValidationFields(parsed.issues),
+    );
   }
   const input = parsed.output;
 
@@ -202,10 +207,15 @@ eventCrudRoutes.put('/events/:id', async (c) => {
       'This event was changed by someone else. Reload and try again.',
     );
   }
-  if (input.endAt <= input.startAt) {
-    return jsonError(c, 400, 'VALIDATION_ERROR', 'End time must be after start time.', {
-      endAt: 'End time must be after start time.',
-    });
+
+  // Published events cannot be reverted to draft (cancel or hide instead)
+  if (existing.status === 'published' && input.status === 'draft') {
+    return jsonError(
+      c,
+      409,
+      'CONFLICT',
+      'Published events cannot be moved back to draft. Cancel or hide instead.',
+    );
   }
 
   // Published one-off cannot become a series, or series a one-off
@@ -222,14 +232,11 @@ eventCrudRoutes.put('/events/:id', async (c) => {
     }
   }
 
-  const contactPhone = normalizeNigerianPhone(input.contactPhone);
-  if (!contactPhone) {
-    return jsonError(c, 400, 'VALIDATION_ERROR', 'Enter a valid contact phone number.');
+  const domain = validateEventDomain(input);
+  if (!domain.ok) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', domain.message, domain.fields);
   }
-  const regWindowErr = validateRegistrationWindow(input);
-  if (regWindowErr) {
-    return jsonError(c, 400, 'VALIDATION_ERROR', regWindowErr);
-  }
+  const { contactPhone, feeKobo } = domain;
 
   const fam = await db
     .select()
@@ -238,7 +245,7 @@ eventCrudRoutes.put('/events/:id', async (c) => {
     .get();
 
   const now = Date.now();
-  const feeKobo = input.registration.feeNaira * 100;
+
   const nextRecurrenceJson = input.recurrence ? JSON.stringify(input.recurrence) : null;
   const scheduleChanged =
     existing.startAt !== input.startAt ||

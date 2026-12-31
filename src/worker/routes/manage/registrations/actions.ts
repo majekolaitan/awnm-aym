@@ -2,6 +2,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { DEFAULT_HOLD_HOURS } from '../../../../shared/constants';
 import { canManageUnitRegistrations } from '../../../../shared/permissions';
+import type { RegistrationStatus } from '../../../../shared/types';
 import { jsonError, type AppEnv } from '../../../auth/middleware';
 import { attendees, submissions, type events } from '../../../db/schema';
 import { writeAudit } from '../../../services/audit';
@@ -19,6 +20,26 @@ type SubmissionAction =
   | 'reinstate'
   | 'cancel';
 
+type SubmissionRow = typeof submissions.$inferSelect;
+
+const ALLOWED_TRANSITIONS: Record<SubmissionAction, ReadonlyArray<RegistrationStatus>> = {
+  approve: ['proof_submitted'],
+  confirm_without_proof: ['pending_payment'],
+  reject: ['proof_submitted'],
+  undo: ['confirmed'],
+  reinstate: ['expired'], // also allows pending_payment whose hold has already elapsed
+  cancel: ['pending_payment', 'proof_submitted', 'confirmed'],
+};
+
+function isHoldExpired(
+  sub: Pick<SubmissionRow, 'status' | 'holdExpiresAt'>,
+  now: number,
+): boolean {
+  return (
+    sub.status === 'pending_payment' && sub.holdExpiresAt !== null && sub.holdExpiresAt <= now
+  );
+}
+
 type ActionResult =
   | { ok: true; newStatus: string; notifyTitle: string; notifyBody: string }
   | {
@@ -30,8 +51,9 @@ type ActionResult =
 
 async function applySubmissionAction(
   db: AppDb,
+  rawDb: D1Database,
   params: {
-    sub: typeof submissions.$inferSelect;
+    sub: SubmissionRow;
     ev: typeof events.$inferSelect;
     action: SubmissionAction | undefined;
     note: string;
@@ -42,10 +64,11 @@ async function applySubmissionAction(
   const { sub, ev, action, note, attendeeId, now } = params;
   const holdMs = (ev.regHoldHours ?? DEFAULT_HOLD_HOURS) * 60 * 60 * 1000;
   const newHold = Math.min(ev.startAt, now + holdMs);
+  const holdExpired = isHoldExpired(sub, now);
 
   switch (action) {
     case 'approve': {
-      if (sub.status !== 'proof_submitted') {
+      if (!ALLOWED_TRANSITIONS.approve.includes(sub.status as RegistrationStatus)) {
         return {
           ok: false,
           status: 409,
@@ -53,16 +76,26 @@ async function applySubmissionAction(
           message: 'Only proof-submitted registrations can be approved.',
         };
       }
-      await db
-        .update(submissions)
-        .set({
-          status: 'confirmed',
-          previousStatus: sub.status,
-          holdExpiresAt: null,
-          reasonOrNote: note || null,
-          updatedAt: now,
-        })
-        .where(eq(submissions.id, sub.id));
+      const res = await rawDb
+        .prepare(
+          `UPDATE submissions
+           SET status = 'confirmed',
+               previous_status = ?,
+               hold_expires_at = NULL,
+               reason_or_note = ?,
+               updated_at = ?
+           WHERE id = ? AND status = 'proof_submitted'`,
+        )
+        .bind(sub.status, note || null, now, sub.id)
+        .run();
+      if (!res.meta.changes) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'CONFLICT',
+          message: 'This registration is no longer awaiting proof review. Reload and try again.',
+        };
+      }
       return {
         ok: true,
         newStatus: 'confirmed',
@@ -80,16 +113,40 @@ async function applySubmissionAction(
           message: 'Add a short note explaining why.',
         };
       }
-      await db
-        .update(submissions)
-        .set({
-          status: 'confirmed',
-          previousStatus: sub.status,
-          holdExpiresAt: null,
-          reasonOrNote: note,
-          updatedAt: now,
-        })
-        .where(eq(submissions.id, sub.id));
+      if (
+        !ALLOWED_TRANSITIONS.confirm_without_proof.includes(sub.status as RegistrationStatus) ||
+        holdExpired
+      ) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'CONFLICT',
+          message: 'Only active pending-payment registrations can be confirmed without proof.',
+        };
+      }
+      const res = await rawDb
+        .prepare(
+          `UPDATE submissions
+           SET status = 'confirmed',
+               previous_status = ?,
+               hold_expires_at = NULL,
+               reason_or_note = ?,
+               updated_at = ?
+           WHERE id = ?
+             AND status = 'pending_payment'
+             AND (hold_expires_at IS NULL OR hold_expires_at > ?)`,
+        )
+        .bind(sub.status, note, now, sub.id, now)
+        .run();
+      if (!res.meta.changes) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'CONFLICT',
+          message:
+            'This registration is no longer pending payment or its hold has expired. Reload and try again.',
+        };
+      }
       return {
         ok: true,
         newStatus: 'confirmed',
@@ -107,16 +164,34 @@ async function applySubmissionAction(
           message: 'Enter a reason for rejecting this proof.',
         };
       }
-      await db
-        .update(submissions)
-        .set({
-          status: 'pending_payment',
-          previousStatus: sub.status,
-          holdExpiresAt: ev.regHoldHours ? newHold : null,
-          reasonOrNote: note,
-          updatedAt: now,
-        })
-        .where(eq(submissions.id, sub.id));
+      if (!ALLOWED_TRANSITIONS.reject.includes(sub.status as RegistrationStatus)) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'CONFLICT',
+          message: 'Only proof-submitted registrations can be rejected.',
+        };
+      }
+      const res = await rawDb
+        .prepare(
+          `UPDATE submissions
+           SET status = 'pending_payment',
+               previous_status = ?,
+               hold_expires_at = ?,
+               reason_or_note = ?,
+               updated_at = ?
+           WHERE id = ? AND status = 'proof_submitted'`,
+        )
+        .bind(sub.status, ev.regHoldHours ? newHold : null, note, now, sub.id)
+        .run();
+      if (!res.meta.changes) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'CONFLICT',
+          message: 'This registration is no longer awaiting proof review. Reload and try again.',
+        };
+      }
       return {
         ok: true,
         newStatus: 'pending_payment',
@@ -126,7 +201,7 @@ async function applySubmissionAction(
     }
 
     case 'undo': {
-      if (sub.status !== 'confirmed') {
+      if (!ALLOWED_TRANSITIONS.undo.includes(sub.status as RegistrationStatus)) {
         return {
           ok: false,
           status: 409,
@@ -135,15 +210,31 @@ async function applySubmissionAction(
         };
       }
       const prev = sub.previousStatus || (sub.feeKobo > 0 ? 'proof_submitted' : 'confirmed');
-      await db
-        .update(submissions)
-        .set({
-          status: prev,
-          holdExpiresAt: prev === 'pending_payment' && ev.regHoldHours ? newHold : null,
-          reasonOrNote: note || 'Confirmation undone by organiser',
-          updatedAt: now,
-        })
-        .where(eq(submissions.id, sub.id));
+      const res = await rawDb
+        .prepare(
+          `UPDATE submissions
+           SET status = ?,
+               hold_expires_at = ?,
+               reason_or_note = ?,
+               updated_at = ?
+           WHERE id = ? AND status = 'confirmed'`,
+        )
+        .bind(
+          prev,
+          prev === 'pending_payment' && ev.regHoldHours ? newHold : null,
+          note || 'Confirmation undone by organiser',
+          now,
+          sub.id,
+        )
+        .run();
+      if (!res.meta.changes) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'CONFLICT',
+          message: 'This registration is no longer confirmed. Reload and try again.',
+        };
+      }
       return {
         ok: true,
         newStatus: prev,
@@ -153,7 +244,9 @@ async function applySubmissionAction(
     }
 
     case 'reinstate': {
-      if (sub.status !== 'expired') {
+      const canReinstate =
+        ALLOWED_TRANSITIONS.reinstate.includes(sub.status as RegistrationStatus) || holdExpired;
+      if (!canReinstate) {
         return {
           ok: false,
           status: 409,
@@ -189,15 +282,62 @@ async function applySubmissionAction(
           };
         }
       }
-      await db
-        .update(submissions)
-        .set({
-          status: 'pending_payment',
-          holdExpiresAt: ev.regHoldHours ? newHold : null,
-          reasonOrNote: note || 'Reinstated by organiser',
-          updatedAt: now,
-        })
-        .where(eq(submissions.id, sub.id));
+      // Re-check both expired status and capacity atomically inside UPDATE ... WHERE
+      const res = await rawDb
+        .prepare(
+          `UPDATE submissions
+           SET status = 'pending_payment',
+               hold_expires_at = ?,
+               reason_or_note = ?,
+               updated_at = ?
+           WHERE id = ?
+             AND (
+               status = 'expired'
+               OR (status = 'pending_payment' AND hold_expires_at IS NOT NULL AND hold_expires_at <= ?)
+             )
+             AND (
+               ? IS NULL
+               OR (
+                 SELECT COUNT(*) FROM attendees a
+                 JOIN submissions s ON s.id = a.submission_id
+                 WHERE s.event_id = ?
+                   AND s.occurrence_key = ?
+                   AND a.cancelled_at IS NULL
+                   AND (
+                     s.status IN ('confirmed', 'proof_submitted')
+                     OR (s.status = 'pending_payment' AND (s.hold_expires_at IS NULL OR s.hold_expires_at > ?))
+                   )
+               ) + (
+                 SELECT COUNT(*) FROM attendees a2
+                 WHERE a2.submission_id = ? AND a2.cancelled_at IS NULL
+               ) <= ?
+             )`,
+        )
+        .bind(
+          ev.regHoldHours ? newHold : null,
+          note || 'Reinstated by organiser',
+          now,
+          sub.id,
+          now,
+          ev.regCapacity,
+          ev.id,
+          sub.occurrenceKey,
+          now,
+          sub.id,
+          ev.regCapacity,
+        )
+        .run();
+      if (!res.meta.changes) {
+        return {
+          ok: false,
+          status: 409,
+          code: ev.regCapacity !== null ? 'EVENT_FULL' : 'CONFLICT',
+          message:
+            ev.regCapacity !== null
+              ? 'Not enough places left or status changed. Reload and try again.'
+              : 'This registration is no longer expired. Reload and try again.',
+        };
+      }
       return {
         ok: true,
         newStatus: 'pending_payment',
@@ -207,42 +347,86 @@ async function applySubmissionAction(
     }
 
     case 'cancel': {
-      const wasPaidConfirmed = sub.status === 'confirmed' && sub.feeKobo > 0;
+      if (
+        !ALLOWED_TRANSITIONS.cancel.includes(sub.status as RegistrationStatus) ||
+        holdExpired
+      ) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'CONFLICT',
+          message: 'This registration is already cancelled or expired.',
+        };
+      }
+
       if (attendeeId) {
-        let newStatus = sub.status;
-        await db
-          .update(attendees)
-          .set({ cancelledAt: now, updatedAt: now })
-          .where(and(eq(attendees.id, attendeeId), eq(attendees.submissionId, sub.id)));
-        const activeLeft = await db
-          .select({ count: sql<number>`count(*)` })
-          .from(attendees)
-          .where(and(eq(attendees.submissionId, sub.id), sql`${attendees.cancelledAt} IS NULL`))
-          .get();
-        const remaining = Number(activeLeft?.count ?? 0);
-        if (remaining === 0) {
-          newStatus = 'cancelled';
-          await db
-            .update(submissions)
-            .set({
-              status: 'cancelled',
-              refundToArrange: wasPaidConfirmed,
-              totalDueKobo: sub.status === 'confirmed' ? sub.totalDueKobo : 0,
-              reasonOrNote: note || 'Cancelled by organiser',
-              updatedAt: now,
-            })
-            .where(eq(submissions.id, sub.id));
-        } else if (sub.status !== 'confirmed') {
-          await db
-            .update(submissions)
-            .set({ totalDueKobo: remaining * sub.feeKobo, updatedAt: now })
-            .where(eq(submissions.id, sub.id));
-        } else if (wasPaidConfirmed) {
-          await db
-            .update(submissions)
-            .set({ refundToArrange: true, updatedAt: now })
-            .where(eq(submissions.id, sub.id));
+        const [attRes, subRes] = await rawDb.batch<{ status: string }>([
+          rawDb
+            .prepare(
+              `UPDATE attendees
+               SET cancelled_at = ?, updated_at = ?
+               WHERE id = ?
+                 AND submission_id = ?
+                 AND cancelled_at IS NULL
+                 AND EXISTS (
+                   SELECT 1 FROM submissions
+                   WHERE id = ?
+                     AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
+                     AND NOT (status = 'pending_payment' AND hold_expires_at IS NOT NULL AND hold_expires_at <= ?)
+                 )`,
+            )
+            .bind(now, now, attendeeId, sub.id, sub.id, now),
+          rawDb
+            .prepare(
+              `UPDATE submissions
+               SET status = CASE
+                     WHEN (SELECT COUNT(*) FROM attendees a WHERE a.submission_id = submissions.id AND a.cancelled_at IS NULL) = 0
+                     THEN 'cancelled'
+                     ELSE status
+                   END,
+                   refund_to_arrange = CASE
+                     WHEN status = 'confirmed' AND fee_kobo > 0 THEN 1
+                     ELSE refund_to_arrange
+                   END,
+                   total_due_kobo = CASE
+                     WHEN status = 'confirmed' THEN total_due_kobo
+                     ELSE (SELECT COUNT(*) FROM attendees a WHERE a.submission_id = submissions.id AND a.cancelled_at IS NULL) * fee_kobo
+                   END,
+                   reason_or_note = CASE
+                     WHEN (SELECT COUNT(*) FROM attendees a WHERE a.submission_id = submissions.id AND a.cancelled_at IS NULL) = 0
+                     THEN ?
+                     ELSE reason_or_note
+                   END,
+                   updated_at = ?
+               WHERE id = ?
+                 AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
+                 AND NOT (status = 'pending_payment' AND hold_expires_at IS NOT NULL AND hold_expires_at <= ?)
+                 AND EXISTS (
+                   SELECT 1 FROM attendees
+                   WHERE id = ? AND submission_id = ? AND cancelled_at = ? AND updated_at = ?
+                 )
+               RETURNING status`,
+            )
+            .bind(
+              note || 'Cancelled by organiser',
+              now,
+              sub.id,
+              now,
+              attendeeId,
+              sub.id,
+              now,
+              now,
+            ),
+        ]);
+        if (!attRes?.meta?.changes || !subRes?.meta?.changes) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'CONFLICT',
+            message: 'This attendee or registration is already cancelled or expired. Reload and try again.',
+          };
         }
+        const newStatus = subRes.results?.[0]?.status ?? sub.status;
         return {
           ok: true,
           newStatus,
@@ -251,19 +435,43 @@ async function applySubmissionAction(
         };
       }
 
-      await db
-        .update(submissions)
-        .set({
-          status: 'cancelled',
-          refundToArrange: wasPaidConfirmed,
-          reasonOrNote: note || 'Cancelled by organiser',
-          updatedAt: now,
-        })
-        .where(eq(submissions.id, sub.id));
-      await db
-        .update(attendees)
-        .set({ cancelledAt: now, updatedAt: now })
-        .where(and(eq(attendees.submissionId, sub.id), sql`${attendees.cancelledAt} IS NULL`));
+      const [subRes] = await rawDb.batch([
+        rawDb
+          .prepare(
+            `UPDATE submissions
+             SET status = 'cancelled',
+                 refund_to_arrange = CASE
+                   WHEN status = 'confirmed' AND fee_kobo > 0 THEN 1
+                   ELSE refund_to_arrange
+                 END,
+                 reason_or_note = ?,
+                 updated_at = ?
+             WHERE id = ?
+               AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
+               AND NOT (status = 'pending_payment' AND hold_expires_at IS NOT NULL AND hold_expires_at <= ?)`,
+          )
+          .bind(note || 'Cancelled by organiser', now, sub.id, now),
+        rawDb
+          .prepare(
+            `UPDATE attendees
+             SET cancelled_at = ?, updated_at = ?
+             WHERE submission_id = ?
+               AND cancelled_at IS NULL
+               AND EXISTS (
+                 SELECT 1 FROM submissions
+                 WHERE id = ? AND status = 'cancelled' AND updated_at = ?
+               )`,
+          )
+          .bind(now, now, sub.id, sub.id, now),
+      ]);
+      if (!subRes?.meta?.changes) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'CONFLICT',
+          message: 'This registration is already cancelled or expired. Reload and try again.',
+        };
+      }
       return {
         ok: true,
         newStatus: 'cancelled',
@@ -305,7 +513,7 @@ registrationActionRoutes.post('/submissions/:subId/action', async (c) => {
   const note = (body.note ?? '').trim().slice(0, 300);
   const now = Date.now();
 
-  const result = await applySubmissionAction(db, {
+  const result = await applySubmissionAction(db, c.env.DB, {
     sub,
     ev,
     action: body.action,

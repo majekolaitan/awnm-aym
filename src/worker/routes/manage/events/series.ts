@@ -1,11 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
-import {
-  formatLagosDateKey,
-  lagosLocalToUtcMs,
-  normalizeNigerianPhone,
-} from '../../../../shared/format';
+import { formatLagosDateKey, lagosLocalToUtcMs } from '../../../../shared/format';
 import { canManageUnitEvents } from '../../../../shared/permissions';
 import { dayBeforeDateKey, describeRule } from '../../../../shared/recurrence';
 import { eventExceptionWriteSchema, eventWriteSchema } from '../../../../shared/schemas';
@@ -22,13 +18,14 @@ import {
   notifyEventScheduleChanged,
   notifyOverlapLeaders,
 } from '../event-notifications';
-import { getAllUnits } from '../shared';
+import { extractValidationFields, getAllUnits } from '../shared';
 import {
   buildEventUpdateStatement,
   buildKeyRemapStatements,
   buildMovedOccurrence,
   expandOriginalDateToKeyMap,
   planWholeSeriesScheduleMigration,
+  validateEventDomain,
 } from './helpers';
 
 export const eventSeriesRoutes = new Hono<AppEnv>();
@@ -218,14 +215,30 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
 
   const parsed = v.safeParse(eventWriteSchema, rawBody.event);
   if (!parsed.success || !parsed.output.recurrence) {
-    return jsonError(c, 400, 'VALIDATION_ERROR', 'Provide valid series details.');
+    return jsonError(
+      c,
+      400,
+      'VALIDATION_ERROR',
+      parsed.success ? 'Provide valid series details.' : (parsed.issues[0]?.message || 'Provide valid series details.'),
+      parsed.success ? undefined : extractValidationFields(parsed.issues),
+    );
   }
   const input = parsed.output;
-  if (input.endAt <= input.startAt) {
-    return jsonError(c, 400, 'VALIDATION_ERROR', 'End time must be after start time.', {
-      endAt: 'End time must be after start time.',
-    });
+
+  if (existing.status === 'published' && input.status === 'draft') {
+    return jsonError(
+      c,
+      409,
+      'CONFLICT',
+      'Published events cannot be moved back to draft. Cancel or hide instead.',
+    );
   }
+
+  const domain = validateEventDomain(input);
+  if (!domain.ok) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', domain.message, domain.fields);
+  }
+  const { contactPhone, feeKobo } = domain;
 
   const now = Date.now();
   const fam = await db
@@ -234,9 +247,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
     .where(eq(eventFamilies.id, existing.familyId))
     .get();
   if (!fam) return jsonError(c, 404, 'NOT_FOUND', 'Event family not found.');
-
-  const contactPhone = normalizeNigerianPhone(input.contactPhone) ?? existing.contactPhone;
-  const feeKobo = input.registration.feeNaira * 100;
+  
   const nextRecurrenceJson = JSON.stringify(input.recurrence);
   const scheduleChanged =
     existing.startAt !== input.startAt ||
