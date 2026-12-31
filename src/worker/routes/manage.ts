@@ -38,6 +38,7 @@ import {
 } from '../../shared/schemas';
 import type { LeaderRole, Unit, UnitLevel } from '../../shared/types';
 import { jsonError, requireLeader, type AppEnv } from '../auth/middleware';
+import { chunkArray } from '../db';
 import {
   assignments,
   attendees,
@@ -97,19 +98,24 @@ manageRoutes.get('/overview', async (c) => {
   const publishable = getPublishableUnits(user.assignments, user.isSuperAdmin, allUnits);
   const unitIds = publishable.map((u) => u.id);
 
-  const unitRows = await db
-    .select()
-    .from(units)
-    .where(unitIds.length > 0 ? inArray(units.id, unitIds) : sql`1=0`);
+  const unitRows: Array<typeof units.$inferSelect> = [];
+  for (const chunk of chunkArray(unitIds)) {
+    const batch = await db
+      .select()
+      .from(units)
+      .where(inArray(units.id, chunk));
+    unitRows.push(...batch);
+  }
 
-  const evRows =
-    unitIds.length > 0
-      ? await db
-          .select()
-          .from(events)
-          .where(inArray(events.unitId, unitIds))
-          .orderBy(desc(events.updatedAt))
-      : [];
+  const evRows: Array<typeof events.$inferSelect> = [];
+  for (const chunk of chunkArray(unitIds)) {
+    const batch = await db
+      .select()
+      .from(events)
+      .where(inArray(events.unitId, chunk));
+    evRows.push(...batch);
+  }
+  evRows.sort((a, b) => b.updatedAt - a.updatedAt);
 
   const rel = await loadEventsWithFamiliesAndExceptions(db, evRows);
   const managed = evRows
@@ -120,24 +126,26 @@ manageRoutes.get('/overview', async (c) => {
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
   // Pending proof counts per event
-  const pendingRows =
-    evRows.length > 0
-      ? await db
-          .select({
-            eventId: submissions.eventId,
-            count: sql<number>`count(*)`,
-          })
-          .from(submissions)
-          .where(
-            and(
-              inArray(submissions.eventId, evRows.map((e) => e.id)),
-              eq(submissions.status, 'proof_submitted'),
-            ),
-          )
-          .groupBy(submissions.eventId)
-      : [];
-
-  const pendingMap = new Map(pendingRows.map((r) => [r.eventId, Number(r.count)]));
+  const pendingMap = new Map<string, number>();
+  const evIds = evRows.map((e) => e.id);
+  for (const chunk of chunkArray(evIds)) {
+    const pendingRows = await db
+      .select({
+        eventId: submissions.eventId,
+        count: sql<number>`count(*)`,
+      })
+      .from(submissions)
+      .where(
+        and(
+          inArray(submissions.eventId, chunk),
+          eq(submissions.status, 'proof_submitted'),
+        ),
+      )
+      .groupBy(submissions.eventId);
+    for (const r of pendingRows) {
+      pendingMap.set(r.eventId, Number(r.count));
+    }
+  }
 
   return c.json({
     units: unitRows.map((u) => ({
@@ -1492,13 +1500,16 @@ manageRoutes.get('/events/:id/registrations', async (c) => {
     .where(eq(submissions.eventId, eventId))
     .orderBy(desc(submissions.createdAt));
 
-  const subIds = subRows.map((s) => s.id);
-  const attRows =
-    subIds.length > 0
-      ? await db.select().from(attendees).where(inArray(attendees.submissionId, subIds))
+  const attJoinRows =
+    subRows.length > 0
+      ? await db
+          .select({ attendee: attendees })
+          .from(attendees)
+          .innerJoin(submissions, eq(attendees.submissionId, submissions.id))
+          .where(eq(submissions.eventId, eventId))
       : [];
-  const attMap = new Map<string, typeof attRows>();
-  for (const a of attRows) {
+  const attMap = new Map<string, Array<typeof attendees.$inferSelect>>();
+  for (const { attendee: a } of attJoinRows) {
     const list = attMap.get(a.submissionId) ?? [];
     list.push(a);
     attMap.set(a.submissionId, list);

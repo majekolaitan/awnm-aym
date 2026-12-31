@@ -10,7 +10,7 @@ import type {
   RecurrenceRule,
   ReminderOffset,
 } from '../../shared/types';
-import type { AppDb } from '../db';
+import { chunkArray, type AppDb } from '../db';
 import { attendees, events, eventFamilies, exceptions, submissions } from '../db/schema';
 
 export type EventRow = typeof events.$inferSelect;
@@ -138,24 +138,28 @@ export async function loadEventsWithFamiliesAndExceptions(
   if (eventRows.length === 0) return out;
 
   const familyIds = Array.from(new Set(eventRows.map((e) => e.familyId)));
-  const eventIds = eventRows.map((e) => e.id);
+  const eventIds = Array.from(new Set(eventRows.map((e) => e.id)));
 
-  const famRows = await db
-    .select()
-    .from(eventFamilies)
-    .where(inArray(eventFamilies.id, familyIds));
   const famMap = new Map<string, FamilyRow>();
-  for (const f of famRows) famMap.set(f.id, f);
+  for (const chunk of chunkArray(familyIds)) {
+    const famRows = await db
+      .select()
+      .from(eventFamilies)
+      .where(inArray(eventFamilies.id, chunk));
+    for (const f of famRows) famMap.set(f.id, f);
+  }
 
-  const excRows = await db
-    .select()
-    .from(exceptions)
-    .where(inArray(exceptions.eventId, eventIds));
   const excMap = new Map<string, ExceptionRow[]>();
-  for (const ex of excRows) {
-    const list = excMap.get(ex.eventId) ?? [];
-    list.push(ex);
-    excMap.set(ex.eventId, list);
+  for (const chunk of chunkArray(eventIds)) {
+    const excRows = await db
+      .select()
+      .from(exceptions)
+      .where(inArray(exceptions.eventId, chunk));
+    for (const ex of excRows) {
+      const list = excMap.get(ex.eventId) ?? [];
+      list.push(ex);
+      excMap.set(ex.eventId, list);
+    }
   }
 
   for (const ev of eventRows) {

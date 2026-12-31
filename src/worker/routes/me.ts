@@ -12,6 +12,7 @@ import {
 } from '../../shared/schemas';
 import type { TicketSummary, Unit } from '../../shared/types';
 import { jsonError, requireAuth, type AppEnv } from '../auth/middleware';
+import { chunkArray } from '../db';
 import {
   assignments,
   attendees,
@@ -188,10 +189,20 @@ meRoutes.get('/me/delete-preview', requireAuth, async (c) => {
       ),
     );
 
-  const eventIds = Array.from(new Set(liveSubs.map((s) => s.eventId)));
   const excRows =
-    eventIds.length > 0
-      ? await db.select().from(exceptions).where(inArray(exceptions.eventId, eventIds))
+    liveSubs.length > 0
+      ? await db
+          .select()
+          .from(exceptions)
+          .where(
+            sql`EXISTS (
+              SELECT 1 FROM submissions s
+              WHERE s.user_id = ${authUser.id}
+                AND s.status IN ('pending_payment', 'proof_submitted', 'confirmed')
+                AND s.event_id = ${exceptions.eventId}
+                AND s.occurrence_key = ${exceptions.occurrenceKey}
+            )`,
+          )
       : [];
   const excMap = new Map(excRows.map((e) => [`${e.eventId}:${e.occurrenceKey}`, e]));
 
@@ -257,10 +268,19 @@ meRoutes.delete('/me', requireAuth, async (c) => {
     .innerJoin(events, eq(submissions.eventId, events.id))
     .where(eq(submissions.userId, authUser.id));
 
-  const eventIds = Array.from(new Set(userSubs.map((s) => s.eventId)));
   const excRows =
-    eventIds.length > 0
-      ? await db.select().from(exceptions).where(inArray(exceptions.eventId, eventIds))
+    userSubs.length > 0
+      ? await db
+          .select()
+          .from(exceptions)
+          .where(
+            sql`EXISTS (
+              SELECT 1 FROM submissions s
+              WHERE s.user_id = ${authUser.id}
+                AND s.event_id = ${exceptions.eventId}
+                AND s.occurrence_key = ${exceptions.occurrenceKey}
+            )`,
+          )
       : [];
   const excMap = new Map(excRows.map((e) => [`${e.eventId}:${e.occurrenceKey}`, e]));
 
@@ -357,6 +377,8 @@ meRoutes.get('/me/tickets', requireAuth, async (c) => {
       ageGroup: attendees.ageGroup,
       cancelledAt: attendees.cancelledAt,
       familyId: events.familyId,
+      code: eventFamilies.code,
+      slug: eventFamilies.slug,
       eventTitle: events.title,
       eventStatus: events.status,
       startAt: events.startAt,
@@ -366,31 +388,48 @@ meRoutes.get('/me/tickets', requireAuth, async (c) => {
       town: events.town,
       onlineOnly: events.onlineOnly,
       recurrenceJson: events.recurrenceJson,
-      unitId: events.unitId,
+      unitName: units.name,
+      excCancelled: exceptions.cancelled,
+      excStartAt: exceptions.startAt,
+      excEndAt: exceptions.endAt,
+      excAllDay: exceptions.allDay,
+      excVenue: exceptions.venue,
+      excTown: exceptions.town,
+      excOnlineOnly: exceptions.onlineOnly,
+      excTitle: exceptions.title,
     })
     .from(attendees)
     .innerJoin(submissions, eq(attendees.submissionId, submissions.id))
     .innerJoin(events, eq(submissions.eventId, events.id))
+    .innerJoin(eventFamilies, eq(events.familyId, eventFamilies.id))
+    .innerJoin(units, eq(events.unitId, units.id))
+    .leftJoin(
+      exceptions,
+      and(
+        eq(exceptions.eventId, submissions.eventId),
+        eq(exceptions.occurrenceKey, submissions.occurrenceKey),
+      ),
+    )
     .where(eq(submissions.userId, authUser.id))
     .orderBy(desc(events.startAt));
 
   if (rows.length === 0) return c.json({ tickets: [] });
 
-  const famIds = Array.from(new Set(rows.map((r) => r.familyId)));
-  const unitIds = Array.from(new Set(rows.map((r) => r.unitId)));
-  const evIds = Array.from(new Set(rows.map((r) => r.eventId)));
-  const famRows = await db.select().from(eventFamilies).where(inArray(eventFamilies.id, famIds));
-  const unitRows = await db.select().from(units).where(inArray(units.id, unitIds));
-  const excRows = await db.select().from(exceptions).where(inArray(exceptions.eventId, evIds));
-  const famMap = new Map(famRows.map((f) => [f.id, f]));
-  const unitMap = new Map(unitRows.map((u) => [u.id, u]));
-  const excMap = new Map(excRows.map((e) => [`${e.eventId}:${e.occurrenceKey}`, e]));
-
   const tickets: TicketSummary[] = await Promise.all(
     rows.map(async (r) => {
-      const fam = famMap.get(r.familyId);
-      const unit = unitMap.get(r.unitId);
-      const exc = excMap.get(`${r.eventId}:${r.occKey}`);
+      const exc =
+        r.excCancelled !== null
+          ? {
+              cancelled: r.excCancelled,
+              startAt: r.excStartAt,
+              endAt: r.excEndAt,
+              allDay: r.excAllDay,
+              venue: r.excVenue,
+              town: r.excTown,
+              onlineOnly: r.excOnlineOnly,
+              title: r.excTitle,
+            }
+          : null;
       const resolved = resolveOccurrenceSnapshot(
         {
           title: r.eventTitle,
@@ -419,8 +458,8 @@ meRoutes.get('/me/tickets', requireAuth, async (c) => {
         isGroup: r.isGroup,
         eventId: r.eventId,
         familyId: r.familyId,
-        code: fam?.code ?? '',
-        slug: fam?.slug ?? '',
+        code: r.code,
+        slug: r.slug,
         eventTitle: resolved.title,
         eventStatus: (resolved.cancelled && r.eventStatus === 'published'
           ? 'cancelled'
@@ -431,7 +470,7 @@ meRoutes.get('/me/tickets', requireAuth, async (c) => {
         allDay: resolved.allDay,
         venue: resolved.venue,
         town: resolved.town,
-        unitName: unit?.name ?? '',
+        unitName: r.unitName,
         attendeeName: r.attName,
         gender: r.gender as TicketSummary['gender'],
         ageGroup: r.ageGroup as TicketSummary['ageGroup'],
@@ -466,69 +505,86 @@ meRoutes.get('/me/alerts', requireAuth, async (c) => {
       false,
     ),
   );
-  const leaderUnitIds = authUser.assignments.map((a) => a.unitId);
   const isAdmin =
     authUser.isSuperAdmin || authUser.assignments.some((a) => a.role === 'mission_admin');
 
-  const userRegs = await db
-    .select({ eventId: submissions.eventId, occKey: submissions.occurrenceKey })
-    .from(submissions)
-    .where(eq(submissions.userId, authUser.id));
-  const eventDateKeys = new Set(userRegs.map((r) => `${r.eventId}:${r.occKey}`));
-
-  const followedRows = await db
-    .select({ familyId: follows.familyId })
-    .from(follows)
-    .where(eq(follows.userId, authUser.id));
-  const followedFamilyIds = Array.from(new Set(followedRows.map((f) => f.familyId)));
-  if (followedFamilyIds.length > 0) {
-    const followedEvs = await db
-      .select({ id: events.id })
-      .from(events)
-      .where(inArray(events.familyId, followedFamilyIds));
-    for (const fe of followedEvs) {
-      eventDateKeys.add(`family:${fe.id}`);
-    }
-  }
-  const followedEventIdPrefixes = followedFamilyIds.length > 0
-    ? Array.from(eventDateKeys).filter((k) => k.startsWith('family:')).map((k) => k.slice('family:'.length))
-    : [];
-
-  // Build SQL audience filter so other units' traffic cannot push this member's alerts out
-  const audienceClauses = [
+  // Build SQL audience filter with subqueries so user registrations, follows,
+  // and leadership roles never grow bound parameter counts past D1's 100 limit.
+  const baseAudienceClauses = [
     and(eq(notifications.audienceType, 'person'), eq(notifications.audienceId, authUser.id)),
+    and(
+      eq(notifications.audienceType, 'unit_leaders'),
+      sql`${notifications.audienceId} IN (SELECT a.unit_id FROM assignments a WHERE a.user_id = ${authUser.id})`,
+    ),
+    and(
+      eq(notifications.audienceType, 'event_date'),
+      sql`${notifications.audienceId} IN (SELECT s.event_id || ':' || s.occurrence_key FROM submissions s WHERE s.user_id = ${authUser.id})`,
+    ),
+    and(
+      eq(notifications.audienceType, 'event_date'),
+      sql`(
+        instr(${notifications.audienceId}, ':') > 1
+        AND substr(${notifications.audienceId}, 1, instr(${notifications.audienceId}, ':') - 1) IN (
+          SELECT e.id FROM events e
+          INNER JOIN follows f ON f.family_id = e.family_id
+          WHERE f.user_id = ${authUser.id}
+        )
+      )`,
+    ),
   ];
-  if (feedUnitIds.length > 0) {
-    audienceClauses.push(
-      and(eq(notifications.audienceType, 'unit_feed'), inArray(notifications.audienceId, feedUnitIds)),
-    );
-  }
-  if (leaderUnitIds.length > 0) {
-    audienceClauses.push(
-      and(eq(notifications.audienceType, 'unit_leaders'), inArray(notifications.audienceId, leaderUnitIds)),
-    );
-  }
   if (isAdmin) {
-    audienceClauses.push(eq(notifications.audienceType, 'mission_admins'));
-  }
-  const regEventDateKeys = Array.from(eventDateKeys).filter((k) => !k.startsWith('family:'));
-  if (regEventDateKeys.length > 0) {
-    audienceClauses.push(
-      and(eq(notifications.audienceType, 'event_date'), inArray(notifications.audienceId, regEventDateKeys)),
-    );
-  }
-  for (const evId of followedEventIdPrefixes) {
-    audienceClauses.push(
-      and(eq(notifications.audienceType, 'event_date'), sql`${notifications.audienceId} LIKE ${`${evId}:%`}`),
-    );
+    baseAudienceClauses.push(eq(notifications.audienceType, 'mission_admins'));
   }
 
-  const visible = await db
-    .select()
-    .from(notifications)
-    .where(sql`(${sql.join(audienceClauses, sql` OR `)})`)
-    .orderBy(desc(notifications.createdAt))
-    .limit(60);
+  const feedChunks = chunkArray(feedUnitIds);
+  let visible: Array<typeof notifications.$inferSelect>;
+
+  if (feedChunks.length <= 1) {
+    const audienceClauses = [...baseAudienceClauses];
+    const firstChunk = feedChunks[0];
+    if (firstChunk && firstChunk.length > 0) {
+      audienceClauses.push(
+        and(
+          eq(notifications.audienceType, 'unit_feed'),
+          inArray(notifications.audienceId, firstChunk),
+        ),
+      );
+    }
+    visible = await db
+      .select()
+      .from(notifications)
+      .where(sql`(${sql.join(audienceClauses, sql` OR `)})`)
+      .orderBy(desc(notifications.createdAt))
+      .limit(60);
+  } else {
+    const merged = new Map<string, typeof notifications.$inferSelect>();
+    const baseRows = await db
+      .select()
+      .from(notifications)
+      .where(sql`(${sql.join(baseAudienceClauses, sql` OR `)})`)
+      .orderBy(desc(notifications.createdAt))
+      .limit(60);
+    for (const row of baseRows) merged.set(row.id, row);
+
+    for (const chunk of feedChunks) {
+      const rows = await db
+        .select()
+        .from(notifications)
+        .where(
+          and(
+            eq(notifications.audienceType, 'unit_feed'),
+            inArray(notifications.audienceId, chunk),
+          ),
+        )
+        .orderBy(desc(notifications.createdAt))
+        .limit(60);
+      for (const row of rows) merged.set(row.id, row);
+    }
+
+    visible = Array.from(merged.values())
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 60);
+  }
 
   if (c.req.query('markSeen') === '1') {
     await db
