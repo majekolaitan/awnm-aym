@@ -1,0 +1,17 @@
+docs/*
+package-lock.json
+public/*
+*.tsbuildinfo
+scripts/seed-local.sql
+scripts/reset-seed.mjs
+
+# Additional generated build output
+build/
+.output/
+.turbo/
+.cache/
+
+
+# Situational Ignores
+src/app/**/*.module.css
+src/app/styles/**
