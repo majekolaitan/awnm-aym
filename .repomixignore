@@ -2,6 +2,7 @@ docs/*
 package-lock.json
 public/*
 *.tsbuildinfo
+migrations/*
 scripts/seed-local.sql
 scripts/reset-seed.mjs
 
