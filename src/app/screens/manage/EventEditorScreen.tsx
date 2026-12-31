@@ -21,6 +21,7 @@ import { expand } from '@shared/recurrence';
 import type {
   BankAccount,
   ClashSummary,
+  EventOccurrence,
   ManagedEvent,
   PublicEvent,
   RecurrenceFrequency,
@@ -136,6 +137,106 @@ export default function EventEditorScreen({ id }: { id?: string }) {
   const [cancelReason, setCancelReason] = useState('');
   const [hideOpen, setHideOpen] = useState(false);
   const [hideReason, setHideReason] = useState('');
+
+  const upcomingOccurrences = useMemo(() => {
+    if (!loadedEvent || !loadedEvent.recurrence) return [];
+    return expand(loadedEvent, loadedEvent.exceptions, Date.now(), Date.now() + 185 * 86400000);
+  }, [loadedEvent]);
+
+  const applySeriesScopeFields = (
+    nextScope: SeriesEditScope,
+    occKey: string,
+    baseEvent: ManagedEvent | null = loadedEvent,
+    occs: ReadonlyArray<EventOccurrence> = upcomingOccurrences,
+  ) => {
+    if (!baseEvent) return;
+
+    if (nextScope === 'whole') {
+      setStartInput(formatLocalDateTimeInput(baseEvent.startAt));
+      setEndInput(formatLocalDateTimeInput(baseEvent.endAt));
+      setAllDay(baseEvent.allDay);
+      setTitle(baseEvent.title);
+      setDescription(baseEvent.description);
+      setOnlineOnly(baseEvent.onlineOnly);
+      setVenue(baseEvent.venue);
+      setStreet(baseEvent.street);
+      setTown(baseEvent.town);
+      setState(baseEvent.state);
+      setOnlineLink(baseEvent.onlineLink);
+      return;
+    }
+
+    const durationMs = Math.max(60 * 1000, baseEvent.endAt - baseEvent.startAt);
+    const matched = occs.find((o) => o.occurrenceKey === occKey);
+
+    if (nextScope === 'single') {
+      if (matched) {
+        setStartInput(formatLocalDateTimeInput(matched.startAt));
+        setEndInput(formatLocalDateTimeInput(matched.endAt));
+        setAllDay(matched.allDay);
+        setTitle(matched.title);
+        setDescription(matched.description);
+        setOnlineOnly(matched.onlineOnly);
+        setVenue(matched.venue);
+        setStreet(matched.street);
+        setTown(matched.town);
+        setState(matched.state);
+        setOnlineLink(matched.onlineLink);
+      } else {
+        const parsedStart = parseLocalDateTimeInput(occKey);
+        if (parsedStart !== null) {
+          setStartInput(formatLocalDateTimeInput(parsedStart));
+          setEndInput(formatLocalDateTimeInput(parsedStart + durationMs));
+        }
+      }
+      return;
+    }
+
+    // 'following': keep base series details and set start/end to the occurrence's scheduled date & time
+    // (using occKey rather than a single-date exception override so startAt stays on splitDate)
+    setTitle(baseEvent.title);
+    setDescription(baseEvent.description);
+    setOnlineOnly(baseEvent.onlineOnly);
+    setVenue(baseEvent.venue);
+    setStreet(baseEvent.street);
+    setTown(baseEvent.town);
+    setState(baseEvent.state);
+    setOnlineLink(baseEvent.onlineLink);
+    setAllDay(baseEvent.allDay);
+
+    const parsedStart = parseLocalDateTimeInput(occKey);
+    if (parsedStart !== null) {
+      setStartInput(formatLocalDateTimeInput(parsedStart));
+      setEndInput(formatLocalDateTimeInput(parsedStart + durationMs));
+    } else if (matched) {
+      setStartInput(formatLocalDateTimeInput(matched.startAt));
+      setEndInput(formatLocalDateTimeInput(matched.endAt));
+    }
+  };
+
+  const handleScopeChange = (nextScope: SeriesEditScope) => {
+    setSeriesScope(nextScope);
+    setFieldErrors((prev) => {
+      if (!prev['startAt'] && !prev['endAt']) return prev;
+      const next = { ...prev };
+      delete next['startAt'];
+      delete next['endAt'];
+      return next;
+    });
+    applySeriesScopeFields(nextScope, targetOccKey);
+  };
+
+  const handleTargetOccChange = (nextOccKey: string) => {
+    setTargetOccKey(nextOccKey);
+    setFieldErrors((prev) => {
+      if (!prev['startAt'] && !prev['endAt']) return prev;
+      const next = { ...prev };
+      delete next['startAt'];
+      delete next['endAt'];
+      return next;
+    });
+    applySeriesScopeFields(seriesScope, nextOccKey);
+  };
 
   useEffect(() => {
     void (async () => {
@@ -309,6 +410,8 @@ export default function EventEditorScreen({ id }: { id?: string }) {
       setFieldErrors(err.fields);
       const map: Record<string, string> = {
         title: 'ev-title',
+        startAt: 'ev-start',
+        endAt: 'ev-end',
         venue: 'ev-venue',
         town: 'ev-town',
         onlineLink: 'ev-link',
@@ -426,10 +529,19 @@ export default function EventEditorScreen({ id }: { id?: string }) {
           setSaving(false);
           return;
         }
+        const splitDate = targetOccKey.slice(0, 10);
+        const startDateKey = startInput.slice(0, 10);
+        if (startDateKey && startDateKey < splitDate) {
+          setFieldErrors({ startAt: `Must be on or after ${splitDate}.` });
+          setError(`Start date for this and following occurrences must be on or after ${splitDate}.`);
+          document.getElementById('ev-start')?.focus();
+          setSaving(false);
+          return;
+        }
         await apiRequest(`/api/manage/events/${encodeURIComponent(id!)}/split`, {
           method: 'POST',
           body: JSON.stringify({
-            splitDate: targetOccKey.slice(0, 10),
+            splitDate,
             event: payload,
             clashOverride: overrideClash,
           }),
@@ -531,11 +643,6 @@ export default function EventEditorScreen({ id }: { id?: string }) {
     }
   };
 
-  const upcomingOccurrences = useMemo(() => {
-    if (!loadedEvent || !loadedEvent.recurrence) return [];
-    return expand(loadedEvent, loadedEvent.exceptions, Date.now(), Date.now() + 185 * 86400000);
-  }, [loadedEvent]);
-
   const admin = profile ? isMissionAdmin(profile.assignments, profile.isSuperAdmin) : false;
   const endMsPreview = parseLocalDateTimeInput(endInput) ?? Date.now();
   const isPastPublished = !isNew && status === 'published' && !originalIsSeries && endMsPreview < Date.now();
@@ -563,21 +670,21 @@ export default function EventEditorScreen({ id }: { id?: string }) {
                   <Button
                     variant={seriesScope === 'whole' ? 'primary' : 'secondary'}
                     compact
-                    onClick={() => setSeriesScope('whole')}
+                    onClick={() => handleScopeChange('whole')}
                   >
                     Whole series
                   </Button>
                   <Button
                     variant={seriesScope === 'single' ? 'primary' : 'secondary'}
                     compact
-                    onClick={() => setSeriesScope('single')}
+                    onClick={() => handleScopeChange('single')}
                   >
                     This occurrence only
                   </Button>
                   <Button
                     variant={seriesScope === 'following' ? 'primary' : 'secondary'}
                     compact
-                    onClick={() => setSeriesScope('following')}
+                    onClick={() => handleScopeChange('following')}
                   >
                     This and following
                   </Button>
@@ -593,7 +700,9 @@ export default function EventEditorScreen({ id }: { id?: string }) {
                       <SelectInput
                         id="ev-target-occ"
                         value={targetOccKey}
-                        onChange={(e) => setTargetOccKey((e.currentTarget as HTMLSelectElement).value)}
+                        onChange={(e) =>
+                          handleTargetOccChange((e.currentTarget as HTMLSelectElement).value)
+                        }
                       >
                         {upcomingOccurrences.map((occ) => (
                           <option key={occ.occurrenceKey} value={occ.occurrenceKey}>
@@ -607,7 +716,9 @@ export default function EventEditorScreen({ id }: { id?: string }) {
                         id="ev-target-occ"
                         type="datetime-local"
                         value={targetOccKey}
-                        onInput={(e) => setTargetOccKey((e.currentTarget as HTMLInputElement).value)}
+                        onInput={(e) =>
+                          handleTargetOccChange((e.currentTarget as HTMLInputElement).value)
+                        }
                       />
                     )}
                   </Field>
@@ -697,19 +808,21 @@ export default function EventEditorScreen({ id }: { id?: string }) {
               label="All-day event"
             />
 
-            <Field id="ev-start" label="Start (Africa/Lagos)" required>
+            <Field id="ev-start" label="Start (Africa/Lagos)" required error={fieldErrors['startAt']}>
               <TextInput
                 id="ev-start"
                 type="datetime-local"
+                invalid={Boolean(fieldErrors['startAt'])}
                 value={startInput}
                 onInput={(e) => setStartInput((e.currentTarget as HTMLInputElement).value)}
               />
             </Field>
 
-            <Field id="ev-end" label="End (Africa/Lagos)" required>
+            <Field id="ev-end" label="End (Africa/Lagos)" required error={fieldErrors['endAt']}>
               <TextInput
                 id="ev-end"
                 type="datetime-local"
+                invalid={Boolean(fieldErrors['endAt'])}
                 value={endInput}
                 onInput={(e) => setEndInput((e.currentTarget as HTMLInputElement).value)}
               />

@@ -1268,6 +1268,27 @@ manageRoutes.post('/events/:id/split', async (c) => {
     return c.json({ ok: true, editedWholeSeries: true });
   }
 
+  // When splitting after the first occurrence, the new segment cannot start before splitDate
+  const newStartDateKey = formatLagosDateKey(input.startAt);
+  if (newStartDateKey < splitDate) {
+    return jsonError(
+      c,
+      400,
+      'VALIDATION_ERROR',
+      `Start date for this and following occurrences must be on or after ${splitDate}.`,
+      { startAt: `Must be on or after ${splitDate}.` },
+    );
+  }
+  if (input.endAt <= input.startAt) {
+    return jsonError(
+      c,
+      400,
+      'VALIDATION_ERROR',
+      'End time must be after start time.',
+      { endAt: 'End time must be after start time.' },
+    );
+  }
+
   // Block removing future dates that have live registrations
   const futureLive = await db
     .select({ occurrenceKey: submissions.occurrenceKey })
@@ -1319,7 +1340,9 @@ manageRoutes.post('/events/:id/split', async (c) => {
     const windowEnd = Math.min(maxTargetMs, cursor + 185 * 86400000);
     const chunk = expand(candidatePub, [], cursor, windowEnd);
     for (const o of chunk) {
-      newDates.set(o.originalDate, o.occurrenceKey);
+      if (o.originalDate >= splitDate) {
+        newDates.set(o.originalDate, o.occurrenceKey);
+      }
     }
     cursor = windowEnd;
   }
@@ -1391,14 +1414,16 @@ manageRoutes.post('/events/:id/split', async (c) => {
     updatedAt: now,
   });
 
-  // Migrate matching future registrations & exceptions
+  // Migrate matching future registrations & exceptions (from splitDate onward only)
   for (const [dateKey, newOccKey] of newDates.entries()) {
+    if (dateKey < splitDate) continue;
     await db
       .update(submissions)
       .set({ eventId: newEventId, occurrenceKey: newOccKey, updatedAt: now })
       .where(
         and(
           eq(submissions.eventId, id),
+          sql`substr(${submissions.occurrenceKey}, 1, 10) >= ${splitDate}`,
           sql`substr(${submissions.occurrenceKey}, 1, 10) = ${dateKey}`,
         ),
       );
