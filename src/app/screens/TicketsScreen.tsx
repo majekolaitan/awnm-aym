@@ -162,13 +162,18 @@ export function TicketsScreen() {
           tickets.map((t) => (
             <div key={t.attendeeId} class="stack-2">
               <TicketCard ticket={t} />
-              {t.manageToken && t.status !== 'confirmed' && t.status !== 'cancelled' && (
-                <a href={`/m/${t.manageToken}`}>
-                  <Button variant="primary" fullWidth>
-                    Upload proof or manage
-                  </Button>
-                </a>
-              )}
+              {t.manageToken &&
+                t.status !== 'cancelled' &&
+                t.status !== 'expired' &&
+                (t.status !== 'confirmed' || Date.now() < t.startAt) && (
+                  <a href={`/m/${t.manageToken}`}>
+                    <Button variant={t.status === 'confirmed' ? 'secondary' : 'primary'} fullWidth>
+                      {t.status === 'confirmed'
+                        ? 'Manage registration'
+                        : 'Upload proof or manage'}
+                    </Button>
+                  </a>
+                )}
             </div>
           ))
         )}

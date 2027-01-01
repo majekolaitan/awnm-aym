@@ -89,7 +89,42 @@ export async function downloadTicketAsImage(
   qrUrl: string,
 ): Promise<void> {
   const width = 720;
-  const height = 980;
+  const maxTextWidth = width - 160;
+  const measureCanvas = document.createElement('canvas');
+  const measureCtx = measureCanvas.getContext('2d');
+  if (!measureCtx) return;
+
+  // Wrap title up to 2 lines using actual rendered width before sizing the card
+  measureCtx.font = 'bold 34px system-ui, -apple-system, sans-serif';
+  const words = ticket.eventTitle.split(/\s+/).filter(Boolean);
+  const titleLines: string[] = [];
+  let line = '';
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!;
+    const test = line ? `${line} ${word}` : word;
+    if (measureCtx.measureText(test).width > maxTextWidth && line) {
+      titleLines.push(line);
+      const remaining = words.slice(i).join(' ');
+      if (measureCtx.measureText(remaining).width > maxTextWidth) {
+        let truncated = remaining;
+        while (truncated.length > 1 && measureCtx.measureText(`${truncated}…`).width > maxTextWidth) {
+          truncated = truncated.slice(0, -1).trimEnd();
+        }
+        titleLines.push(`${truncated}…`);
+      } else {
+        titleLines.push(remaining);
+      }
+      line = '';
+      break;
+    }
+    line = test;
+  }
+  if (line) {
+    titleLines.push(line);
+  }
+
+  const extraOffset = titleLines.length > 1 ? 40 : 0;
+  const height = 980 + extraOffset;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -117,27 +152,9 @@ export async function downloadTicketAsImage(
   ctx.fillStyle = '#F5B82E';
   ctx.fillRect(40, 56, width - 80, 6);
 
-  // Title & details (wrap long titles across up to 2 lines)
+  // Title & details
   ctx.fillStyle = '#131A2A';
   ctx.font = 'bold 34px system-ui, -apple-system, sans-serif';
-  const maxTextWidth = width - 160;
-  const words = ticket.eventTitle.split(/\s+/);
-  const titleLines: string[] = [];
-  let line = '';
-  for (const word of words) {
-    const test = line ? `${line} ${word}` : word;
-    if (ctx.measureText(test).width > maxTextWidth && line) {
-      titleLines.push(line);
-      line = word;
-      if (titleLines.length === 1) break;
-    } else {
-      line = test;
-    }
-  }
-  if (line) {
-    const remaining = words.slice(titleLines.join(' ').split(/\s+/).filter(Boolean).length).join(' ');
-    titleLines.push(titleLines.length === 1 && remaining.length > 34 ? `${remaining.slice(0, 33)}…` : line);
-  }
   let y = 126;
   for (const tl of titleLines) {
     ctx.fillText(tl, 80, y);
@@ -151,38 +168,39 @@ export async function downloadTicketAsImage(
   ctx.fillText(ticket.unitName, 80, y + 84);
 
   // Tear line
+  const tearY = 292 + extraOffset;
   ctx.strokeStyle = '#D5DBE7';
   ctx.setLineDash([12, 10]);
   ctx.lineWidth = 3;
   ctx.beginPath();
-  ctx.moveTo(68, 292);
-  ctx.lineTo(width - 68, 292);
+  ctx.moveTo(68, tearY);
+  ctx.lineTo(width - 68, tearY);
   ctx.stroke();
   ctx.setLineDash([]);
 
   // Hidden or unconfirmed warning band
-  let qrY = 340;
+  let qrY = tearY + 48;
   const isUnconfirmed =
     !ticket.attendeeCancelledAt &&
     (ticket.status === 'pending_payment' || ticket.status === 'proof_submitted');
   if (ticket.eventStatus === 'hidden') {
     ctx.fillStyle = '#FFF0DC';
-    ctx.fillRect(80, 318, width - 160, 54);
+    ctx.fillRect(80, tearY + 26, width - 160, 54);
     ctx.fillStyle = '#854708';
     ctx.font = 'bold 24px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('Event hidden', width / 2, 353);
+    ctx.fillText('Event hidden', width / 2, tearY + 61);
     ctx.textAlign = 'left';
-    qrY = 398;
+    qrY = tearY + 106;
   } else if (isUnconfirmed) {
     ctx.fillStyle = '#FFF0DC';
-    ctx.fillRect(80, 318, width - 160, 54);
+    ctx.fillRect(80, tearY + 26, width - 160, 54);
     ctx.fillStyle = '#854708';
     ctx.font = 'bold 24px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('NOT YET CONFIRMED', width / 2, 353);
+    ctx.fillText('NOT YET CONFIRMED', width / 2, tearY + 61);
     ctx.textAlign = 'left';
-    qrY = 398;
+    qrY = tearY + 106;
   }
 
   // QR code (always black on white with 4-module quiet zone)

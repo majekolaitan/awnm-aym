@@ -196,7 +196,7 @@ export function AppProvider({
 
   // Initial load + online/visibility revalidation
   useEffect(() => {
-    void refreshCatalogue(true);
+    void refreshCatalogue(false);
     void refreshProfile();
     void requestPersistentStorage();
 

@@ -33,8 +33,6 @@ export async function loadCatalogueStaleWhileRevalidate(
     };
   }
 
-  lastCheckAt = now;
-
   try {
     const headers = new Headers();
     if (cached?.etag && !force) {
@@ -44,6 +42,7 @@ export async function loadCatalogueStaleWhileRevalidate(
     const res = await fetch('/api/catalogue', { headers, cache: 'no-store' });
 
     if (res.status === 304 && cached) {
+      lastCheckAt = now;
       await saveStoredCatalogue({ ...cached, fetchedAt: now });
       return {
         snapshot: cached.snapshot,
@@ -64,6 +63,7 @@ export async function loadCatalogueStaleWhileRevalidate(
 
     const snapshot = (await res.json()) as CatalogueSnapshot;
     const etag = res.headers.get('ETag');
+    lastCheckAt = now;
     await saveStoredCatalogue({ snapshot, etag, fetchedAt: now });
     return {
       snapshot,

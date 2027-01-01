@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
 import { findClashes } from '@shared/clashes';
-import { formatLocalDateTimeInput, parseLocalDateTimeInput } from '@shared/format';
+import { formatLocalDateTimeInput } from '@shared/format';
 import { isMissionAdmin } from '@shared/permissions';
 import { expand } from '@shared/recurrence';
 import type { ClashSummary, ManagedEvent } from '@shared/types';
@@ -182,6 +182,9 @@ export function useEventEditor(id?: string) {
       const fresh = (await refreshCatalogue(true)) ?? catalogue;
       if (fresh) {
         const candidate = buildClashCandidate(id, payload);
+        if (!isNew && status === 'published' && originalIsSeries && seriesScope === 'single') {
+          candidate.recurrence = null;
+        }
         const clashes = findClashes({
           candidate,
           existingEvents: fresh.events,
@@ -354,9 +357,12 @@ export function useEventEditor(id?: string) {
   };
 
   const admin = profile ? isMissionAdmin(profile.assignments, profile.isSuperAdmin) : false;
-  const endMsPreview = parseLocalDateTimeInput(form.endInput) ?? Date.now();
   const isPastPublished =
-    !isNew && status === 'published' && !originalIsSeries && endMsPreview < Date.now();
+    !isNew &&
+    status === 'published' &&
+    !originalIsSeries &&
+    loadedEvent !== null &&
+    loadedEvent.endAt < Date.now();
 
   return {
     isNew,

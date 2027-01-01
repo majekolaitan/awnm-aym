@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useLocation } from 'preact-iso';
 import { CALENDAR_EXPORT_NOTICE } from '@shared/constants';
 import {
   extractEventCodeFromParam,
@@ -49,11 +50,13 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
     showToast,
   } = useApp();
 
+  const { url } = useLocation();
   const code = useMemo(() => extractEventCodeFromParam(slugCode || ''), [slugCode]);
   const requestedDate = useMemo(() => {
-    const p = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
-    return p.get('d') || '';
-  }, []);
+    const qIdx = url.indexOf('?');
+    if (qIdx === -1) return '';
+    return new URLSearchParams(url.slice(qIdx + 1)).get('d') || '';
+  }, [url]);
 
   const [liveEvent, setLiveEvent] = useState<PublicEvent | null>(null);
   const [availability, setAvailability] = useState<AvailabilityInfo | null>(null);
@@ -116,10 +119,12 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
   useEffect(() => {
     if (!code) return;
     let cancelled = false;
+    setLiveEvent(null);
+    setAvailability(null);
+    setLoadError(null);
     void (async () => {
       try {
         const params = new URLSearchParams();
-        if (occurrence) params.set('occ', occurrence.occurrenceKey);
         if (requestedDate) params.set('d', requestedDate);
         const qs = params.toString() ? `?${params.toString()}` : '';
         const res = await apiRequest<{
@@ -140,7 +145,7 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
     return () => {
       cancelled = true;
     };
-  }, [code, requestedDate, occurrence?.occurrenceKey]);
+  }, [code, requestedDate]);
 
   const category = categories.find((c) => c.id === event?.categoryId);
   const unit = units.find((u) => u.id === event?.unitId);
@@ -158,21 +163,27 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
         pushResult = await subscribeToPush();
       }
 
+      if (!isFollowing && !profile && (iosInstallRequired || !pushResult?.ok)) {
+        showToast(
+          iosInstallRequired
+            ? 'On iPhone or iPad, tap Share then Add to Home Screen to turn on push reminders.'
+            : pushResult && !pushResult.ok
+              ? pushResult.message
+              : 'Could not turn on reminders right now.',
+        );
+        return;
+      }
+
       const nowFollowing = await toggleFollow(event.familyId);
       if (!nowFollowing) {
         showToast('Reminders turned off.');
       } else if (iosInstallRequired) {
         showToast(
-          profile
-            ? 'Saved for in-app alerts. On iPhone or iPad, tap Share then Add to Home Screen for push reminders.'
-            : 'On iPhone or iPad, tap Share then Add to Home Screen to turn on push reminders.',
+          'Saved for in-app alerts. On iPhone or iPad, tap Share then Add to Home Screen for push reminders.',
           'info',
         );
       } else if (pushResult && !pushResult.ok) {
-        showToast(
-          profile ? `Saved for in-app alerts. ${pushResult.message}` : pushResult.message,
-          'warn',
-        );
+        showToast(`Saved for in-app alerts. ${pushResult.message}`, 'warn');
       } else {
         showToast('Reminders turned on.');
       }

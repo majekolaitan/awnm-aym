@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
 import { useApp } from '../context';
 import { apiRequest, getPublicConfig } from '../lib/api';
@@ -35,6 +35,7 @@ export function SignInScreen() {
   const [busyMode, setBusyMode] = useState<'none' | 'google' | 'code'>('none');
   const [error, setError] = useState<string | null>(null);
 
+  const handledInviteRef = useRef<string | null>(null);
   const inviteToken = new URLSearchParams(
     typeof window !== 'undefined' ? window.location.search : '',
   ).get('invite');
@@ -53,6 +54,8 @@ export function SignInScreen() {
 
   useEffect(() => {
     if (profile && inviteToken) {
+      if (handledInviteRef.current === inviteToken) return;
+      handledInviteRef.current = inviteToken;
       void (async () => {
         try {
           await apiRequest(`/api/invitations/${encodeURIComponent(inviteToken)}/accept`, {
@@ -68,7 +71,7 @@ export function SignInScreen() {
     } else if (profile) {
       route(profile.profileComplete ? '/me' : '/me?setup=1');
     }
-  }, [profile]);
+  }, [profile, inviteToken]);
 
   const startGoogle = async () => {
     setError(null);
