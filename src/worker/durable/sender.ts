@@ -43,9 +43,9 @@ export class SenderDO extends DurableObject<Env> {
     const moreJobs = await processJobsBatch(this.env, db, now);
     if (moreJobs) hasMoreWork = true;
 
-    // 5. Process up to EMAIL_BATCH_SIZE queued emails respecting daily caps
-    const moreEmails = await processEmailBatch(this.env, db, this.env.DB, now);
-    if (moreEmails) hasMoreWork = true;
+    // 5. Process up to EMAIL_BATCH_SIZE queued emails respecting daily caps and backoff
+    const emailResult = await processEmailBatch(this.env, db, this.env.DB, now);
+    if (emailResult.hasMoreImmediate) hasMoreWork = true;
 
     // 6. Run retention sweep once per UTC day
     const day = utcDayKey(now);
@@ -66,6 +66,8 @@ export class SenderDO extends DurableObject<Env> {
 
     if (hasMoreWork) {
       await this.ctx.storage.setAlarm(Date.now() + 1000);
+    } else if (emailResult.nextAlarmAt !== null) {
+      await this.ctx.storage.setAlarm(emailResult.nextAlarmAt);
     }
   }
 }

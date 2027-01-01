@@ -14,6 +14,22 @@ const PUSH_BATCH_SIZE = 10;
 const EMAIL_BATCH_SIZE = 5;
 const MAX_EMAIL_ATTEMPTS = 5;
 const IN_FLIGHT_MARKER = 'in_flight';
+const EMAIL_BACKOFF_MS = [
+  60 * 1000, // after 1st failure: 1 min
+  5 * 60 * 1000, // after 2nd failure: 5 min
+  15 * 60 * 1000, // after 3rd failure: 15 min
+  60 * 60 * 1000, // after 4th failure: 1 hour
+] as const;
+
+export interface EmailBatchResult {
+  hasMoreImmediate: boolean;
+  nextAlarmAt: number | null;
+}
+
+function nextUtcMidnightMs(now: number): number {
+  const d = new Date(now);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 5);
+}
 
 interface JobPayload extends JobTargetPayload {
   title?: string;
@@ -124,7 +140,7 @@ export async function processEmailBatch(
   db: AppDb,
   rawDb: D1Database,
   now: number,
-): Promise<boolean> {
+): Promise<EmailBatchResult> {
   // 1. Drop stale queued emails older than 72 hours
   await db
     .update(emailQueue)
@@ -137,7 +153,7 @@ export async function processEmailBatch(
   const day = utcDayKey(now);
   const counts = await getDailyEmailCounts(db, day);
   if (counts.total >= EMAIL_LIMIT_TRANSACTIONAL) {
-    return false;
+    return { hasMoreImmediate: false, nextAlarmAt: nextUtcMidnightMs(now) };
   }
   const canSendOther = counts.total < EMAIL_LIMIT_OTHER;
 
@@ -147,6 +163,15 @@ export async function processEmailBatch(
     isNull(emailQueue.droppedAt),
     lt(emailQueue.attempts, MAX_EMAIL_ATTEMPTS),
     or(isNull(emailQueue.lastError), sql`${emailQueue.lastError} != ${IN_FLIGHT_MARKER}`),
+    sql`(
+      ${emailQueue.attempts} = 0
+      OR ${emailQueue.updatedAt} <= ${now} - CASE ${emailQueue.attempts}
+        WHEN 1 THEN ${EMAIL_BACKOFF_MS[0]}
+        WHEN 2 THEN ${EMAIL_BACKOFF_MS[1]}
+        WHEN 3 THEN ${EMAIL_BACKOFF_MS[2]}
+        ELSE ${EMAIL_BACKOFF_MS[3]}
+      END
+    )`,
   ];
   if (!canSendOther) {
     pendingConditions.push(eq(emailQueue.priority, 'transactional'));
@@ -162,7 +187,9 @@ export async function processEmailBatch(
     )
     .limit(EMAIL_BATCH_SIZE + 1);
 
-  if (candidates.length === 0) return false;
+  if (candidates.length === 0) {
+    return { hasMoreImmediate: false, nextAlarmAt: null };
+  }
 
   const selected = candidates.slice(0, EMAIL_BATCH_SIZE);
   const hasMoreCandidates = candidates.length > EMAIL_BATCH_SIZE;
@@ -195,7 +222,7 @@ export async function processEmailBatch(
   });
 
   if (claimed.length === 0) {
-    return hasMoreCandidates;
+    return { hasMoreImmediate: hasMoreCandidates, nextAlarmAt: null };
   }
 
   // 5. Send claimed emails with zero D1 queries inside the fetch loop
@@ -259,10 +286,10 @@ export async function processEmailBatch(
       rawDb
         .prepare(
           `UPDATE email_queue
-           SET attempts = MAX(0, attempts - 1), last_error = NULL, updated_at = ?
+           SET attempts = MAX(0, attempts - 1), last_error = NULL
            WHERE id IN (${defPlaceholders})`,
         )
-        .bind(finishNow, ...deferredIds),
+        .bind(...deferredIds),
     );
   }
 
@@ -278,11 +305,24 @@ export async function processEmailBatch(
     await rawDb.batch(finishStmts);
   }
 
-  if (!hasMoreCandidates || projectedTotal >= EMAIL_LIMIT_TRANSACTIONAL) {
-    return false;
+  if (projectedTotal >= EMAIL_LIMIT_TRANSACTIONAL) {
+    return { hasMoreImmediate: false, nextAlarmAt: nextUtcMidnightMs(finishNow) };
   }
+
+  // If every email in the batch failed, back off instead of hammering Brevo every second
+  if (sentIds.length === 0 && failedUpdates.length > 0) {
+    return { hasMoreImmediate: false, nextAlarmAt: finishNow + EMAIL_BACKOFF_MS[0] };
+  }
+
   if (projectedTotal >= EMAIL_LIMIT_OTHER) {
-    return nextCandidate?.priority === 'transactional';
+    if (hasMoreCandidates && nextCandidate?.priority === 'transactional') {
+      return { hasMoreImmediate: true, nextAlarmAt: null };
+    }
+    return {
+      hasMoreImmediate: false,
+      nextAlarmAt: deferredIds.length > 0 || hasMoreCandidates ? nextUtcMidnightMs(finishNow) : null,
+    };
   }
-  return true;
+
+  return { hasMoreImmediate: hasMoreCandidates, nextAlarmAt: null };
 }
