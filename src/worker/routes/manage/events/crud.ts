@@ -429,7 +429,7 @@ eventCrudRoutes.post('/events/:id/cancel', async (c) => {
   await c.env.DB.batch([
     c.env.DB.prepare(
       `UPDATE events
-       SET status = 'cancelled', cancelled_reason = ?, version = version + 1, updated_at = ?
+       SET status = 'cancelled', cancelled_reason = ?, pre_hide_status = NULL, version = version + 1, updated_at = ?
        WHERE id = ?`,
     ).bind(reason, now, id),
     ...buildCancelAndNotifyEventStatements(c.env.DB, {

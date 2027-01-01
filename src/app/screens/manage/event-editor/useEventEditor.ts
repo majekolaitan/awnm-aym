@@ -38,6 +38,7 @@ export function useEventEditor(id?: string) {
   const [unitOptions, setUnitOptions] = useState<UnitOption[]>([]);
   const [version, setVersion] = useState<number | undefined>(undefined);
   const [status, setStatus] = useState<ManagedEvent['status']>('draft');
+  const [preHideStatus, setPreHideStatus] = useState<ManagedEvent['preHideStatus']>(null);
   const [originalIsSeries, setOriginalIsSeries] = useState(false);
 
   const [form, setForm] = useState<EventFormState>(INITIAL_FORM_STATE);
@@ -135,6 +136,7 @@ export function useEventEditor(id?: string) {
           setLoadedEvent(ev);
           setVersion(ev.version);
           setStatus(ev.status);
+          setPreHideStatus(ev.preHideStatus);
           setOriginalIsSeries(ev.recurrence !== null);
           setForm(managedEventToFormState(ev));
           if (ev.recurrence) {
@@ -382,6 +384,7 @@ export function useEventEditor(id?: string) {
     handleFlyerChange,
     submitSave,
     dialogs: {
+      preHideStatus,
       deleteOpen,
       setDeleteOpen,
       occCancelOpen,

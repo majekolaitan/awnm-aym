@@ -148,6 +148,7 @@ export interface PublicEvent {
 }
 
 export interface ManagedEvent extends PublicEvent {
+  preHideStatus: EventStatus | null;
   bank: BankAccount | null;
   notifyMembers: boolean;
   notifiedAt: number | null;

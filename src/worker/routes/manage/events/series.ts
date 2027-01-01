@@ -193,8 +193,8 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
   if (!existing || !existing.recurrenceJson) {
     return jsonError(c, 404, 'NOT_FOUND', 'Series not found.');
   }
-  if (existing.status === 'cancelled') {
-    return jsonError(c, 409, 'CONFLICT', 'A cancelled series cannot be edited.');
+  if (existing.status !== 'published') {
+    return jsonError(c, 409, 'CONFLICT', 'Only published series can be split.');
   }
 
   const allUnits = await getAllUnits(db);
@@ -225,7 +225,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
   }
   const input = parsed.output;
 
-  if (existing.status === 'published' && input.status === 'draft') {
+  if (input.status === 'draft') {
     return jsonError(
       c,
       409,
@@ -269,7 +269,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
   if (splitDate <= firstDateKey) {
     let subKeyMap: Record<string, string> = {};
     let excKeyMap: Record<string, string> = {};
-    if (existing.status !== 'draft' && scheduleChanged) {
+    if (scheduleChanged) {
       const plan = await planWholeSeriesScheduleMigration(db, {
         existing,
         fam,
@@ -291,11 +291,12 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
       buildEventUpdateStatement(rawDb, {
         id,
         expectedVersion: existing.version,
+        expectedStatus: 'published',
         input,
         contactPhone,
         feeKobo,
         timezone: 'Africa/Lagos',
-        status: existing.status,
+        status: 'published',
         notifiedAt: existing.notifiedAt,
         now,
       }),
@@ -342,7 +343,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
       );
     }
 
-    if (bankChanged && existing.status === 'published') {
+    if (bankChanged) {
       await notifyEventBankChanged(rawDb, {
         actor: user,
         unit,
@@ -352,7 +353,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
       });
     }
 
-    if (existing.status === 'published' && dateOrVenueChanged) {
+    if (dateOrVenueChanged) {
       await notifyEventScheduleChanged(rawDb, {
         eventId: id,
         fam,
@@ -451,7 +452,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
       .prepare(
         `UPDATE events
          SET series_end_date = ?, version = version + 1, updated_at = ?
-         WHERE id = ? AND version = ?`,
+         WHERE id = ? AND version = ? AND status = 'published'`,
       )
       .bind(endOldDate, now, id, existing.version),
     rawDb
@@ -483,7 +484,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
            1, ?, ?, ?
          WHERE EXISTS (
            SELECT 1 FROM events
-           WHERE id = ? AND version = ? AND updated_at = ? AND series_end_date = ?
+           WHERE id = ? AND version = ? AND updated_at = ? AND series_end_date = ? AND status = 'published'
          )`,
       )
       .bind(

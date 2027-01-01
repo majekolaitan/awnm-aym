@@ -5,6 +5,7 @@ import { expand } from '../../shared/recurrence';
 import type {
   AvailabilityInfo,
   EventException,
+  EventStatus,
   ManagedEvent,
   PublicEvent,
   RecurrenceRule,
@@ -34,6 +35,13 @@ export function parseReminders(raw: string | null): ReminderOffset[] {
   } catch {
     return [...DEFAULT_REMINDERS];
   }
+}
+
+function parseEventStatus(raw: string | null): EventStatus | null {
+  if (raw === 'draft' || raw === 'published' || raw === 'cancelled' || raw === 'hidden') {
+    return raw;
+  }
+  return null;
 }
 
 export function mapExceptionRow(r: ExceptionRow): EventException {
@@ -116,6 +124,7 @@ export function mapManagedEvent(
   const pub = mapPublicEvent(ev, fam, excRows);
   return {
     ...pub,
+    preHideStatus: parseEventStatus(ev.preHideStatus),
     bank:
       ev.bankName && ev.bankAccountName && ev.bankAccountNumber
         ? {

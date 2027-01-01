@@ -52,6 +52,7 @@ export const events = sqliteTable(
     seriesEndDate: text('series_end_date'),
     prevEventId: text('prev_event_id'),
     status: text('status').notNull().default('draft'),
+    preHideStatus: text('pre_hide_status'),
     hiddenReason: text('hidden_reason'),
     cancelledReason: text('cancelled_reason'),
     remindersJson: text('reminders_json').notNull().default('["1d","1h"]'),

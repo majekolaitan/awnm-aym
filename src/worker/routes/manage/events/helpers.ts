@@ -337,6 +337,7 @@ export function buildEventUpdateStatement(
   params: {
     id: string;
     expectedVersion: number;
+    expectedStatus?: string;
     input: EventWriteInput;
     contactPhone: string;
     feeKobo: number;
@@ -346,8 +347,20 @@ export function buildEventUpdateStatement(
     now: number;
   },
 ): D1PreparedStatement {
-  const { id, expectedVersion, input, contactPhone, feeKobo, timezone, status, notifiedAt, now } =
-    params;
+  const {
+    id,
+    expectedVersion,
+    expectedStatus,
+    input,
+    contactPhone,
+    feeKobo,
+    timezone,
+    status,
+    notifiedAt,
+    now,
+  } = params;
+  const whereStatusClause = expectedStatus ? ' AND status = ?' : '';
+  const whereStatusBinds = expectedStatus ? [expectedStatus] : [];
   return rawDb
     .prepare(
       `UPDATE events
@@ -387,7 +400,7 @@ export function buildEventUpdateStatement(
            bank_account_number = ?,
            version = version + 1,
            updated_at = ?
-       WHERE id = ? AND version = ?`,
+       WHERE id = ? AND version = ?${whereStatusClause}`,
     )
     .bind(
       input.title,
@@ -427,6 +440,7 @@ export function buildEventUpdateStatement(
       now,
       id,
       expectedVersion,
+      ...whereStatusBinds,
     );
 }
 

@@ -38,34 +38,86 @@ operationAdminRoutes.post('/events/:id/hide', async (c) => {
   const hide = body.hidden !== false;
   const reason = (body.reason ?? '').trim().slice(0, 300);
 
-  if (hide && !reason) {
-    return jsonError(c, 400, 'VALIDATION_ERROR', 'Provide a reason for hiding this event.');
+  let restoredStatus: 'draft' | 'published' | 'cancelled' = 'draft';
+
+  if (hide) {
+    if (!reason) {
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Provide a reason for hiding this event.');
+    }
+    if (ev.status === 'hidden') {
+      return jsonError(c, 409, 'CONFLICT', 'This event is already hidden.');
+    }
+
+    const res = await c.env.DB.prepare(
+      `UPDATE events
+       SET pre_hide_status = status,
+           status = 'hidden',
+           hidden_reason = ?,
+           version = version + 1,
+           updated_at = ?
+       WHERE id = ? AND status != 'hidden'`,
+    )
+      .bind(reason, now, id)
+      .run();
+    if (!res.meta.changes) {
+      return jsonError(c, 409, 'CONFLICT', 'This event is already hidden.');
+    }
+  } else {
+    if (ev.status !== 'hidden') {
+      return jsonError(c, 409, 'CONFLICT', 'This event is not hidden.');
+    }
+
+    restoredStatus =
+      ev.preHideStatus === 'draft' ||
+      ev.preHideStatus === 'published' ||
+      ev.preHideStatus === 'cancelled'
+        ? ev.preHideStatus
+        : ev.cancelledReason
+          ? 'cancelled'
+          : 'draft';
+
+    const res = await c.env.DB.prepare(
+      `UPDATE events
+       SET status = ?,
+           pre_hide_status = NULL,
+           hidden_reason = NULL,
+           version = version + 1,
+           updated_at = ?
+       WHERE id = ? AND status = 'hidden' AND version = ?`,
+    )
+      .bind(restoredStatus, now, id, ev.version)
+      .run();
+    if (!res.meta.changes) {
+      return jsonError(
+        c,
+        409,
+        'CONFLICT',
+        'This event was changed by someone else. Reload and try again.',
+      );
+    }
+
+    if (restoredStatus === 'published' && ev.regHoldHours) {
+      const newHold = Math.min(ev.startAt, now + (ev.regHoldHours || DEFAULT_HOLD_HOURS) * 3600000);
+      await db
+        .update(submissions)
+        .set({ holdExpiresAt: newHold, updatedAt: now })
+        .where(sql`${submissions.eventId} = ${id} AND ${submissions.status} = 'pending_payment'`);
+    }
   }
 
-  await db
-    .update(events)
-    .set({
-      status: hide ? 'hidden' : 'published',
-      hiddenReason: hide ? reason : null,
-      version: ev.version + 1,
-      updatedAt: now,
-    })
-    .where(eq(events.id, id));
-
-  if (!hide && ev.regHoldHours) {
-    const newHold = Math.min(ev.startAt, now + (ev.regHoldHours || DEFAULT_HOLD_HOURS) * 3600000);
-    await db
-      .update(submissions)
-      .set({ holdExpiresAt: newHold, updatedAt: now })
-      .where(sql`${submissions.eventId} = ${id} AND ${submissions.status} = 'pending_payment'`);
-  }
+  const restoreNotice =
+    restoredStatus === 'published'
+      ? ev.regHoldHours
+        ? 'This event is visible again. Unpaid registrations received a fresh payment hold.'
+        : 'This event is visible again.'
+      : `This event was restored to ${restoredStatus} status.`;
 
   await createNotification(db, {
     audienceType: 'unit_leaders',
     audienceId: ev.unitId,
     type: hide ? 'event_hidden' : 'event_unhidden',
     title: hide ? `Event hidden: ${ev.title}` : `Event restored: ${ev.title}`,
-    body: hide ? reason : 'This event is visible again.',
+    body: hide ? reason : restoreNotice,
     link: `/manage/events/${ev.id}`,
   });
 
@@ -79,7 +131,7 @@ operationAdminRoutes.post('/events/:id/hide', async (c) => {
     const subject = hide ? `Event hidden: ${ev.title}` : `Event restored: ${ev.title}`;
     const msg = hide
       ? `Your event "${ev.title}" was hidden by a Mission admin. Reason: ${reason}`
-      : `Your event "${ev.title}" is visible again. Unpaid registrations received a fresh payment hold.`;
+      : `Your event "${ev.title}" was restored by a Mission admin. ${restoreNotice}`;
     await enqueueEmail(db, {
       dedupeKey: `ev_vis:${ev.id}:${hide ? 'hide' : 'unhide'}:${leader.email}:${now}`,
       priority: 'transactional',
@@ -101,7 +153,9 @@ operationAdminRoutes.post('/events/:id/hide', async (c) => {
     action: hide ? 'event_hidden' : 'event_unhidden',
     targetType: 'event',
     targetId: id,
-    details: hide ? reason : 'Restored by Mission admin',
+    details: hide
+      ? `From ${ev.status}: ${reason}`
+      : `Restored to ${restoredStatus} by Mission admin`,
   });
 
   c.executionCtx.waitUntil(
@@ -110,7 +164,7 @@ operationAdminRoutes.post('/events/:id/hide', async (c) => {
       await wakeSender(c.env.SENDER);
     })(),
   );
-  return c.json({ ok: true });
+  return c.json({ ok: true, status: hide ? 'hidden' : restoredStatus });
 });
 
 // Audit log (latest 200)

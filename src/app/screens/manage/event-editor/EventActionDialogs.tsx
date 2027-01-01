@@ -4,6 +4,7 @@ import { ConfirmDialog } from '../../../components/Sheet';
 
 interface Props {
   status: ManagedEvent['status'];
+  preHideStatus: ManagedEvent['preHideStatus'];
   targetOccKey: string;
   deleteOpen: boolean;
   setDeleteOpen: (open: boolean) => void;
@@ -27,6 +28,7 @@ interface Props {
 
 export function EventActionDialogs({
   status,
+  preHideStatus,
   targetOccKey,
   deleteOpen,
   setDeleteOpen,
@@ -47,6 +49,14 @@ export function EventActionDialogs({
   handleCancelEvent,
   handleToggleHide,
 }: Props) {
+  const unhideMessage =
+    preHideStatus === 'published'
+      ? 'Restoring makes this event visible again and gives unpaid registrations a fresh full payment hold.'
+      : preHideStatus === 'draft'
+        ? 'This event will be restored as a draft.'
+        : preHideStatus === 'cancelled'
+          ? 'This event will be restored as cancelled.'
+          : 'This event will be restored to its previous status.';
   return (
     <>
       <ConfirmDialog
@@ -98,7 +108,7 @@ export function EventActionDialogs({
         title={status === 'hidden' ? 'Unhide event?' : 'Hide event?'}
         message={
           status === 'hidden'
-            ? 'Restoring gives unpaid registrations a fresh full payment hold.'
+            ? unhideMessage
             : 'Hiding closes registration and pauses reminders and payment holds.'
         }
         confirmLabel={status === 'hidden' ? 'Unhide event' : 'Hide event'}
