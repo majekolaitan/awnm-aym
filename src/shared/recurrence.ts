@@ -313,9 +313,13 @@ export function expand(
   for (const exc of exceptions) {
     if (emittedKeys.has(exc.occurrenceKey)) continue;
     if (exc.startAt === null) continue;
+    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(exc.occurrenceKey);
+    if (match) {
+      const origDateKey = `${match[1]}-${match[2]}-${match[3]}`;
+      if (effectiveUntilDate && origDateKey > effectiveUntilDate) continue;
+    }
     const excEnd = exc.endAt ?? exc.startAt + durationMs;
     if (!overlapsWindow(exc.startAt, excEnd, fromMs, clampedToMs)) continue;
-    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(exc.occurrenceKey);
     const origStartMs = match
       ? lagosLocalToUtcMs(
           Number(match[1]),

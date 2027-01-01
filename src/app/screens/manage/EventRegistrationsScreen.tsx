@@ -357,7 +357,10 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
                       {s.senderName && <div>Sender: {s.senderName}</div>}
                       {s.txRef && <div>Bank ref: {s.txRef}</div>}
                       {s.hasReceipt && (
-                        <a href={`/api/manage/submissions/${encodeURIComponent(s.id)}/receipt`}>
+                        <a
+                          href={`/api/manage/submissions/${encodeURIComponent(s.id)}/receipt`}
+                          download
+                        >
                           Download receipt
                         </a>
                       )}
@@ -442,7 +445,10 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
                           <div><strong>Duplicate ref warning</strong></div>
                         )}
                         {s.hasReceipt && (
-                          <a href={`/api/manage/submissions/${encodeURIComponent(s.id)}/receipt`}>
+                          <a
+                            href={`/api/manage/submissions/${encodeURIComponent(s.id)}/receipt`}
+                            download
+                          >
                             Receipt
                           </a>
                         )}

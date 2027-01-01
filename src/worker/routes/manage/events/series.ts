@@ -561,6 +561,16 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
            AND EXISTS (SELECT 1 FROM events WHERE id = ?)`,
       )
       .bind(newEventId, dateMapJson, now, id, splitDate, dateMapJson, newEventId),
+    rawDb
+      .prepare(
+        `DELETE FROM exceptions
+         WHERE event_id = ?
+           AND substr(occurrence_key, 1, 10) >= ?
+           AND substr(occurrence_key, 1, 10) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+           AND json_extract(?, '$."' || substr(occurrence_key, 1, 10) || '"') IS NOT NULL
+           AND EXISTS (SELECT 1 FROM events WHERE id = ?)`,
+      )
+      .bind(id, splitDate, dateMapJson, newEventId),
   ];
 
   if (rawBody.clashOverride) {
