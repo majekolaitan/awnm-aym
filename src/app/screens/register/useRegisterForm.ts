@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { isAnyLeader } from '@shared/permissions';
 import type { AvailabilityInfo, PublicEvent, TicketSummary } from '@shared/types';
 import { useApp } from '../../context';
@@ -26,7 +26,7 @@ interface SavedRegDraft {
 }
 
 export function useRegisterForm(code?: string) {
-  const { profile, units, showToast } = useApp();
+  const { profile, authLoading, units, showToast } = useApp();
   const { occParam, eventIdParam } = useMemo(() => {
     const p = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
     return { occParam: p.get('occ') || 'single', eventIdParam: p.get('eventId') || '' };
@@ -55,6 +55,8 @@ export function useRegisterForm(code?: string) {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [result, setResult] = useState<RegResult | null>(null);
   const [submittedTickets, setSubmittedTickets] = useState<TicketSummary[]>([]);
+  const [draftRestored, setDraftRestored] = useState(false);
+  const restoredForKeyRef = useRef<string | null>(null);
 
   const selectedOccurrence = useMemo(
     () => resolveSelectedOccurrence(event, occParam),
@@ -79,13 +81,26 @@ export function useRegisterForm(code?: string) {
     })();
   }, [code, occParam, eventIdParam]);
 
-  // Restore unsent draft from IndexedDB (poor-network resilience)
+  // Restore unsent draft from IndexedDB only after auth finishes (poor-network resilience)
   useEffect(() => {
+    if (authLoading) return;
+    const restoreKey = `${draftKey}:${profile?.userId ?? 'guest'}`;
+    if (restoredForKeyRef.current === restoreKey) return;
+
+    let cancelled = false;
+    setDraftRestored(false);
+
     void (async () => {
       const saved = await getDraft<SavedRegDraft>(draftKey);
-      if (saved && saved.attendees.length > 0) {
-        setMode(profile ? saved.mode : 'guest');
-        setEmail(saved.email || profile?.email || '');
+      if (cancelled) return;
+
+      const canRestoreDraft = Boolean(
+        saved && saved.attendees.length > 0 && (!profile || saved.mode !== 'guest'),
+      );
+
+      if (canRestoreDraft && saved) {
+        setMode(profile ? (saved.mode === 'group' ? 'group' : 'self') : 'guest');
+        setEmail(profile ? profile.email : saved.email || '');
         setPhone(saved.phone || profile?.phone || '');
         setChurchLabel(saved.churchLabel || '');
         setAttendees(saved.attendees);
@@ -97,15 +112,24 @@ export function useRegisterForm(code?: string) {
         const ch = units.find((u) => u.id === profile.churchId);
         setChurchLabel(ch?.name || profile.churchOther || '');
         setAttendees([emptyAttendee({ name: profile.fullName, phone: profile.phone })]);
+      } else {
+        setMode('guest');
       }
-    })();
-  }, [draftKey, profile, units]);
 
-  // Persist unsent draft on change
+      restoredForKeyRef.current = restoreKey;
+      setDraftRestored(true);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authLoading, draftKey, profile?.userId]);
+
+  // Persist unsent draft only after auth settles and restore has completed
   useEffect(() => {
-    if (result) return;
+    if (authLoading || !draftRestored || result) return;
     void saveDraft(draftKey, { mode, email, phone, churchLabel, attendees, idemKey });
-  }, [draftKey, mode, email, phone, churchLabel, attendees, idemKey, result]);
+  }, [authLoading, draftRestored, draftKey, mode, email, phone, churchLabel, attendees, idemKey, result]);
 
   const updateAttendee = (idx: number, patch: Partial<AttendeeDraft>) => {
     setAttendees((prev) => prev.map((a, i) => (i === idx ? { ...a, ...patch } : a)));
@@ -209,6 +233,7 @@ export function useRegisterForm(code?: string) {
   );
 
   return {
+    authLoading,
     profile,
     event,
     availability,

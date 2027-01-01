@@ -7,6 +7,7 @@ interface Props {
   updateForm: UpdateForm;
   uploadingFlyer: boolean;
   onFlyerChange: (file: File | undefined) => Promise<void>;
+  locationOnly?: boolean;
 }
 
 export function LocationContactSection({
@@ -14,6 +15,7 @@ export function LocationContactSection({
   updateForm,
   uploadingFlyer,
   onFlyerChange,
+  locationOnly = false,
 }: Props) {
   return (
     <>
@@ -79,40 +81,48 @@ export function LocationContactSection({
         />
       </Field>
 
-      <Field id="ev-cname" label="Contact name" required>
-        <TextInput
-          id="ev-cname"
-          required
-          value={form.contactName}
-          onInput={(e) => updateForm({ contactName: (e.currentTarget as HTMLInputElement).value })}
-        />
-      </Field>
-      <Field id="ev-cphone" label="Contact phone" required>
-        <TextInput
-          id="ev-cphone"
-          type="tel"
-          required
-          value={form.contactPhone}
-          onInput={(e) => updateForm({ contactPhone: (e.currentTarget as HTMLInputElement).value })}
-        />
-      </Field>
+      {!locationOnly && (
+        <>
+          <Field id="ev-cname" label="Contact name" required>
+            <TextInput
+              id="ev-cname"
+              required
+              value={form.contactName}
+              onInput={(e) =>
+                updateForm({ contactName: (e.currentTarget as HTMLInputElement).value })
+              }
+            />
+          </Field>
+          <Field id="ev-cphone" label="Contact phone" required>
+            <TextInput
+              id="ev-cphone"
+              type="tel"
+              required
+              value={form.contactPhone}
+              onInput={(e) =>
+                updateForm({ contactPhone: (e.currentTarget as HTMLInputElement).value })
+              }
+            />
+          </Field>
 
-      <Field
-        id="ev-flyer"
-        label="Flyer (optional)"
-        hint="Converted to JPEG, max 1200 px and 200 KB."
-      >
-        <input
-          id="ev-flyer"
-          type="file"
-          accept="image/*"
-          disabled={uploadingFlyer}
-          onChange={(e) =>
-            void onFlyerChange((e.currentTarget as HTMLInputElement).files?.[0])
-          }
-        />
-        {form.flyerKey && <span class="muted">Flyer ready</span>}
-      </Field>
+          <Field
+            id="ev-flyer"
+            label="Flyer (optional)"
+            hint="Converted to JPEG, max 1200 px and 200 KB."
+          >
+            <input
+              id="ev-flyer"
+              type="file"
+              accept="image/*"
+              disabled={uploadingFlyer}
+              onChange={(e) =>
+                void onFlyerChange((e.currentTarget as HTMLInputElement).files?.[0])
+              }
+            />
+            {form.flyerKey && <span class="muted">Flyer ready</span>}
+          </Field>
+        </>
+      )}
     </>
   );
 }

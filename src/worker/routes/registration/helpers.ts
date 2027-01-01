@@ -27,6 +27,8 @@ export interface NormalizedAttendee {
   guardianConsentedAt: number | null;
 }
 
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
 export async function resolveTargetSegment(
   db: AppDb,
   code: string,
@@ -62,51 +64,65 @@ export async function resolveTargetSegment(
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
-  let target = segList[segList.length - 1];
-  let occStart = target?.pub.startAt ?? Date.now();
-  let occEnd = target?.pub.endAt ?? Date.now();
-  let occTitle = target?.pub.title ?? '';
-
   for (const s of segList) {
-    const key = s.pub.recurrence ? occurrenceKey : 'single';
-    if (!s.pub.recurrence && occurrenceKey === 'single') {
-      target = s;
-      const list = expand(s.pub, s.pub.exceptions, s.pub.startAt - 86400000, s.pub.endAt + 86400000);
-      if (list[0]) {
-        occStart = list[0].startAt;
-        occEnd = list[0].endAt;
-        occTitle = list[0].title;
-      }
-      break;
+    if (!s.pub.recurrence) {
+      if (occurrenceKey !== 'single') continue;
+      const singleExc = s.pub.exceptions.find((e) => e.occurrenceKey === 'single');
+      const winStart = Math.min(s.pub.startAt, singleExc?.startAt ?? s.pub.startAt) - MS_PER_DAY;
+      const winEnd =
+        Math.max(s.pub.endAt, singleExc?.endAt ?? singleExc?.startAt ?? s.pub.endAt) + MS_PER_DAY;
+      const list = expand(s.pub, s.pub.exceptions, winStart, winEnd);
+      const hit = list[0];
+      if (!hit) continue;
+      return {
+        ok: true,
+        evRow: s.row,
+        evPub: s.pub,
+        occKey: 'single',
+        occStart: hit.startAt,
+        occEnd: hit.endAt,
+        occTitle: hit.title,
+      };
     }
-    const m = /^(\d{4})-(\d{2})-(\d{2})T/.exec(key);
-    if (m) {
-      const approx = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0);
-      const list = expand(s.pub, s.pub.exceptions, approx - 2 * 86400000, approx + 3 * 86400000);
-      const hit = list.find((o) => o.occurrenceKey === key);
-      if (hit) {
-        target = s;
-        occStart = hit.startAt;
-        occEnd = hit.endAt;
-        occTitle = hit.title;
-        break;
-      }
+
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(occurrenceKey);
+    if (!m) continue;
+    const year = Number(m[1]);
+    const month = Number(m[2]);
+    const day = Number(m[3]);
+    const hour = Number(m[4]);
+    const minute = Number(m[5]);
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) {
+      continue;
+    }
+
+    // If an exception moved this occurrence, center the window on the moved date
+    // so occurrences shifted beyond a few days (or >186 days) still resolve.
+    const exc = s.pub.exceptions.find((e) => e.occurrenceKey === occurrenceKey);
+    const approx = Date.UTC(year, month - 1, day, 0, 0);
+    const targetStart = exc?.startAt ?? approx;
+    const targetEnd = exc?.endAt ?? targetStart;
+    const list = expand(
+      s.pub,
+      s.pub.exceptions,
+      targetStart - 2 * MS_PER_DAY,
+      targetEnd + 3 * MS_PER_DAY,
+    );
+    const hit = list.find((o) => o.occurrenceKey === occurrenceKey);
+    if (hit) {
+      return {
+        ok: true,
+        evRow: s.row,
+        evPub: s.pub,
+        occKey: occurrenceKey,
+        occStart: hit.startAt,
+        occEnd: hit.endAt,
+        occTitle: hit.title,
+      };
     }
   }
 
-  if (!target) {
-    return { ok: false, message: 'Event date not found.' };
-  }
-
-  return {
-    ok: true,
-    evRow: target.row,
-    evPub: target.pub,
-    occKey: target.pub.recurrence ? occurrenceKey : 'single',
-    occStart,
-    occEnd,
-    occTitle,
-  };
+  return { ok: false, message: 'Event date not found.' };
 }
 
 export function normalizeAttendees(

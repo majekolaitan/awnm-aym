@@ -38,6 +38,12 @@ function formatLagosIcsDate(ms: number): string {
   return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`;
 }
 
+function formatLagosIcsExclusiveEndDate(startAt: number, endAt: number): string {
+  const last = toZoneDate(Math.max(startAt, endAt - 1), APP_TIMEZONE);
+  const next = new Date(Date.UTC(last.getFullYear(), last.getMonth(), last.getDate() + 1));
+  return `${next.getUTCFullYear()}${pad2(next.getUTCMonth() + 1)}${pad2(next.getUTCDate())}`;
+}
+
 function formatUtcStamp(ms: number): string {
   const d = new Date(ms);
   return (
@@ -130,7 +136,7 @@ function buildVEventLines(
 
   if (allDay) {
     lines.push(`DTSTART;VALUE=DATE:${formatLagosIcsDate(startAt)}`);
-    lines.push(`DTEND;VALUE=DATE:${formatLagosIcsDate(endAt + 24 * 60 * 60 * 1000)}`);
+    lines.push(`DTEND;VALUE=DATE:${formatLagosIcsExclusiveEndDate(startAt, endAt)}`);
   } else {
     lines.push(`DTSTART;TZID=${APP_TIMEZONE}:${formatLagosIcsDateTime(startAt)}`);
     lines.push(`DTEND;TZID=${APP_TIMEZONE}:${formatLagosIcsDateTime(endAt)}`);
@@ -211,7 +217,7 @@ export function buildIcsCalendar(opts: {
     lines.push(`DTSTAMP:${dtStamp}`);
     if (s.allDay) {
       lines.push(`DTSTART;VALUE=DATE:${formatLagosIcsDate(s.startAt)}`);
-      lines.push(`DTEND;VALUE=DATE:${formatLagosIcsDate(s.endAt + 24 * 60 * 60 * 1000)}`);
+      lines.push(`DTEND;VALUE=DATE:${formatLagosIcsExclusiveEndDate(s.startAt, s.endAt)}`);
     } else {
       lines.push(`DTSTART;TZID=${APP_TIMEZONE}:${formatLagosIcsDateTime(s.startAt)}`);
       lines.push(`DTEND;TZID=${APP_TIMEZONE}:${formatLagosIcsDateTime(s.endAt)}`);

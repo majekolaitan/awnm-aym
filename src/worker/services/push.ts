@@ -4,6 +4,33 @@ import type { AppDb } from '../db';
 import { pushSubscriptions } from '../db/schema';
 import type { Env } from '../env';
 
+const EXACT_PUSH_HOSTS = new Set([
+  'fcm.googleapis.com',
+  'android.googleapis.com',
+  'updates.push.services.mozilla.com',
+  'push.services.mozilla.com',
+  'web.push.apple.com',
+  'push.api.opera.com',
+]);
+
+const PUSH_HOST_SUFFIXES = ['.push.apple.com', '.notify.windows.com'];
+
+export function isAllowedPushEndpoint(rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  if (parsed.username || parsed.password || parsed.port) return false;
+  const host = parsed.hostname.toLowerCase();
+  if (EXACT_PUSH_HOSTS.has(host)) return true;
+  return PUSH_HOST_SUFFIXES.some(
+    (suffix) => host.endsWith(suffix) && host.length > suffix.length,
+  );
+}
+
 export interface PushPayloadData {
   title: string;
   body: string;
@@ -20,6 +47,13 @@ export async function sendWebPushToSub(
 ): Promise<'sent' | 'dead' | 'failed'> {
   if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) {
     return 'failed';
+  }
+
+  if (!isAllowedPushEndpoint(subRow.endpoint)) {
+    if (!opts?.skipDelete) {
+      await db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, subRow.id));
+    }
+    return 'dead';
   }
 
   const subscription: WebPushSub = {

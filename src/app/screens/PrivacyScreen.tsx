@@ -74,7 +74,11 @@ export function PrivacyScreen() {
           <h2>How long data is kept</h2>
           <ul>
             <li>Payment receipts: deleted 90 days after the event.</li>
-            <li>Attendee and guardian details: anonymised 12 months after the event (counts and amounts remain).</li>
+            <li>
+              Attendee, guardian, booking contact and payment sender details: anonymised 12 months
+              after the event (counts and amounts remain).
+            </li>
+            <li>Queued emails (including private links): deleted 7 days after sending or expiry.</li>
             <li>In-app notifications: 90 days.</li>
             <li>Audit log: 24 months.</li>
             <li>Event flyers: 12 months after the last date.</li>

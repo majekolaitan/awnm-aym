@@ -16,6 +16,12 @@ export default function EventEditorScreen({ id }: { id?: string }) {
   const ed = useEventEditor(id);
   const { form, updateForm } = ed;
 
+  const isSingleOccEdit =
+    !ed.isNew &&
+    ed.status === 'published' &&
+    ed.originalIsSeries &&
+    ed.seriesScope === 'single';
+
   const primaryLabel =
     ed.isNew || ed.status === 'draft'
       ? 'Publish event'
@@ -50,6 +56,14 @@ export default function EventEditorScreen({ id }: { id?: string }) {
                 onTargetOccChange={ed.handleTargetOccChange}
                 onRequestCancelOccurrence={() => ed.dialogs.setOccCancelOpen(true)}
               />
+            )}
+
+            {isSingleOccEdit && (
+              <Banner tone="info" icon="calendar">
+                Editing one date only: you can change title, description, date/time, and venue or
+                online link. Switch to Whole series or This and following to change category,
+                repeat pattern, flyer, contact, reminders, or registration.
+              </Banner>
             )}
 
             {ed.clashSummary && (
@@ -88,23 +102,25 @@ export default function EventEditorScreen({ id }: { id?: string }) {
               />
             </Field>
 
-            <Field id="ev-cat" label="Category" required>
-              <SelectInput
-                id="ev-cat"
-                value={form.categoryId}
-                onChange={(e) =>
-                  updateForm({ categoryId: (e.currentTarget as HTMLSelectElement).value })
-                }
-              >
-                {ed.categories
-                  .filter((c) => c.active || c.id === form.categoryId)
-                  .map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-              </SelectInput>
-            </Field>
+            {!isSingleOccEdit && (
+              <Field id="ev-cat" label="Category" required>
+                <SelectInput
+                  id="ev-cat"
+                  value={form.categoryId}
+                  onChange={(e) =>
+                    updateForm({ categoryId: (e.currentTarget as HTMLSelectElement).value })
+                  }
+                >
+                  {ed.categories
+                    .filter((c) => c.active || c.id === form.categoryId)
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                </SelectInput>
+              </Field>
+            )}
 
             <Field id="ev-desc" label="Description">
               <TextArea
@@ -180,7 +196,7 @@ export default function EventEditorScreen({ id }: { id?: string }) {
               </Field>
             )}
 
-            {(ed.isNew || ed.status === 'draft' || ed.originalIsSeries) && (
+            {!isSingleOccEdit && (ed.isNew || ed.status === 'draft' || ed.originalIsSeries) && (
               <RecurrenceSection
                 form={form}
                 updateForm={updateForm}
@@ -193,36 +209,41 @@ export default function EventEditorScreen({ id }: { id?: string }) {
               updateForm={updateForm}
               uploadingFlyer={ed.uploadingFlyer}
               onFlyerChange={ed.handleFlyerChange}
+              locationOnly={isSingleOccEdit}
             />
 
-            <section class="stack-2">
-              <h2>Reminders</h2>
-              {REMINDER_OPTIONS.map((opt) => (
-                <Checkbox
-                  key={opt.value}
-                  id={`rem-${opt.value}`}
-                  checked={form.reminders.includes(opt.value)}
-                  onChange={(checked) =>
-                    updateForm({
-                      reminders: checked
-                        ? Array.from(new Set([...form.reminders, opt.value]))
-                        : form.reminders.filter((x) => x !== opt.value),
-                    })
-                  }
-                  label={opt.label}
-                />
-              ))}
-              {ed.isNew && (
-                <Checkbox
-                  id="ev-notify"
-                  checked={form.notifyMembers}
-                  onChange={(notifyMembers) => updateForm({ notifyMembers })}
-                  label="Notify members when first published"
-                />
-              )}
-            </section>
+            {!isSingleOccEdit && (
+              <>
+                <section class="stack-2">
+                  <h2>Reminders</h2>
+                  {REMINDER_OPTIONS.map((opt) => (
+                    <Checkbox
+                      key={opt.value}
+                      id={`rem-${opt.value}`}
+                      checked={form.reminders.includes(opt.value)}
+                      onChange={(checked) =>
+                        updateForm({
+                          reminders: checked
+                            ? Array.from(new Set([...form.reminders, opt.value]))
+                            : form.reminders.filter((x) => x !== opt.value),
+                        })
+                      }
+                      label={opt.label}
+                    />
+                  ))}
+                  {ed.isNew && (
+                    <Checkbox
+                      id="ev-notify"
+                      checked={form.notifyMembers}
+                      onChange={(notifyMembers) => updateForm({ notifyMembers })}
+                      label="Notify members when first published"
+                    />
+                  )}
+                </section>
 
-            <RegistrationSection form={form} updateForm={updateForm} />
+                <RegistrationSection form={form} updateForm={updateForm} />
+              </>
+            )}
 
             <div class="stack-2">
               {!ed.isPastPublished && (

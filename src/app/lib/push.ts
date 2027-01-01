@@ -104,3 +104,27 @@ export async function subscribeToPush(): Promise<
     return { ok: false, reason: 'error', message: 'Could not enable notifications right now.' };
   }
 }
+
+export async function unsubscribeFromPush(): Promise<void> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = reg ? await reg.pushManager.getSubscription() : null;
+    if (!sub) return;
+
+    if (sub.endpoint) {
+      try {
+        await fetch(
+          `/api/push-subscriptions?endpoint=${encodeURIComponent(sub.endpoint)}`,
+          { method: 'DELETE', credentials: 'same-origin' },
+        );
+      } catch {
+        // Offline or network error; still unsubscribe locally below
+      }
+    }
+
+    await sub.unsubscribe();
+  } catch {
+    // Ignore unsupported/storage errors during sign-out
+  }
+}

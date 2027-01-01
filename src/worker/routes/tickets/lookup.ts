@@ -5,11 +5,20 @@ import { normalizeNigerianPhone } from '../../../shared/format';
 import { findTicketSchema } from '../../../shared/schemas';
 import { checkRateLimit, jsonError, type AppEnv } from '../../auth/middleware';
 import { attendees, events, eventFamilies, exceptions, submissions, units } from '../../db/schema';
+import { enqueueEmail, renderEmailHtml } from '../../services/email';
 import { resolveOccurrenceSnapshot } from '../../services/events';
+import { wakeSender } from '../../services/notify';
 import { signToken, tokenExpirySeconds, verifyToken } from '../../services/tokens';
 import { verifyTurnstile } from '../../services/turnstile';
 
 type AppDb = AppEnv['Variables']['db'];
+type AttendeeScope = 'all' | 'none' | { id: string };
+
+interface TicketMatch {
+  submissionId: string;
+  attendeeId?: string;
+  email: string | null;
+}
 
 export const ticketLookupRoutes = new Hono<AppEnv>();
 
@@ -17,7 +26,7 @@ async function loadTicketPayload(
   db: AppDb,
   secret: string,
   submissionId: string,
-  singleAttendeeId?: string,
+  attendeeScope: AttendeeScope,
   includeManageFields = false,
 ) {
   const sub = await db.select().from(submissions).where(eq(submissions.id, submissionId)).get();
@@ -34,10 +43,14 @@ async function loadTicketPayload(
     .where(and(eq(exceptions.eventId, ev.id), eq(exceptions.occurrenceKey, sub.occurrenceKey)))
     .get();
   const resolved = resolveOccurrenceSnapshot(ev, exc, sub.occurrenceKey);
-  const attRows = await db.select().from(attendees).where(eq(attendees.submissionId, sub.id));
 
-  const filtered = singleAttendeeId ? attRows.filter((a) => a.id === singleAttendeeId) : attRows;
-  if (filtered.length === 0) return null;
+  let filtered: Array<typeof attendees.$inferSelect> = [];
+  if (attendeeScope !== 'none') {
+    const attRows = await db.select().from(attendees).where(eq(attendees.submissionId, sub.id));
+    filtered =
+      attendeeScope === 'all' ? attRows : attRows.filter((a) => a.id === attendeeScope.id);
+    if (filtered.length === 0) return null;
+  }
 
   const now = Date.now();
   const effectiveStatus =
@@ -84,8 +97,8 @@ async function loadTicketPayload(
     holdExpiresAt: sub.holdExpiresAt,
     senderName: includeManageFields ? sub.senderName : null,
     txRef: includeManageFields ? sub.txRef : null,
-    hasReceipt: Boolean(sub.receiptKey),
-    rejectReason: sub.status === 'pending_payment' ? sub.reasonOrNote : null,
+    hasReceipt: includeManageFields ? Boolean(sub.receiptKey) : false,
+    rejectReason: includeManageFields && sub.status === 'pending_payment' ? sub.reasonOrNote : null,
     bank:
       includeManageFields && ev.bankName && ev.bankAccountName && ev.bankAccountNumber
         ? {
@@ -104,14 +117,14 @@ async function findSubmissionByNumberAndContact(
   number: string,
   contactEmail: string | null,
   contactPhone: string | null,
-): Promise<string | null> {
+): Promise<TicketMatch | null> {
   if (number.startsWith('GRP')) {
     const sub = await db.select().from(submissions).where(eq(submissions.paymentRef, number)).get();
     if (
       sub &&
       ((contactEmail && sub.email === contactEmail) || (contactPhone && sub.phone === contactPhone))
     ) {
-      return sub.id;
+      return { submissionId: sub.id, email: sub.email };
     }
     return null;
   }
@@ -128,12 +141,14 @@ async function findSubmissionByNumberAndContact(
           att.phone === contactPhone ||
           att.guardianPhone === contactPhone)))
   ) {
-    return sub.id;
+    return { submissionId: sub.id, attendeeId: att.id, email: sub.email };
   }
   return null;
 }
 
-// Find my ticket (number + phone/email, Turnstile, rate limited, returns proof token — no cancel)
+// Find my ticket (number + phone/email, Turnstile, rate limited).
+// Returns only the matched attendee's view-only ticket (none for GRP refs)
+// and emails the private management link to the booking email if present.
 ticketLookupRoutes.post('/tickets/find', async (c) => {
   const db = c.get('db');
   const ip = c.get('clientIp');
@@ -172,20 +187,56 @@ ticketLookupRoutes.post('/tickets/find', async (c) => {
     return jsonError(c, 404, 'NOT_FOUND', 'No matching ticket found.');
   }
 
-  const subId = await findSubmissionByNumberAndContact(db, num, contactEmail, contactPhone);
-  if (!subId) {
+  const match = await findSubmissionByNumberAndContact(db, num, contactEmail, contactPhone);
+  if (!match) {
     return jsonError(c, 404, 'NOT_FOUND', 'No ticket matched that number and contact.');
   }
 
-  const payload = await loadTicketPayload(db, c.env.TOKEN_SECRET, subId, undefined, true);
+  const attendeeScope: AttendeeScope = match.attendeeId ? { id: match.attendeeId } : 'none';
+  const payload = await loadTicketPayload(db, c.env.TOKEN_SECRET, match.submissionId, attendeeScope, false);
   if (!payload) return jsonError(c, 404, 'NOT_FOUND', 'No matching ticket found.');
 
-  const exp = tokenExpirySeconds(payload.endAt);
-  const proofToken = await signToken({ p: 'proof', sid: subId, exp }, c.env.TOKEN_SECRET);
+  const isActiveStatus =
+    payload.status === 'pending_payment' ||
+    payload.status === 'proof_submitted' ||
+    payload.status === 'confirmed';
+  let manageLinkSent = false;
+
+  if (match.email && isActiveStatus) {
+    const exp = tokenExpirySeconds(payload.endAt);
+    const manageToken = await signToken(
+      { p: 'manage', sid: match.submissionId, exp },
+      c.env.TOKEN_SECRET,
+    );
+    const manageUrl = `${c.get('origin')}/m/${manageToken}`;
+    const bucket = Math.floor(Date.now() / (15 * 60 * 1000));
+    const subject = `Private link for ${payload.eventTitle} (${payload.paymentRef})`;
+    const bodyParagraphs = [
+      `Someone searched for registration ${payload.paymentRef} for ${payload.eventTitle}.`,
+      'Use the private link below to view all tickets in this booking, upload payment proof, or make changes.',
+      'If you did not request this, you can safely ignore this email and keep the link private.',
+    ];
+
+    await enqueueEmail(db, {
+      dedupeKey: `find_link:${match.submissionId}:${bucket}`,
+      priority: 'transactional',
+      toEmail: match.email,
+      subject,
+      htmlBody: renderEmailHtml({
+        title: 'Your private registration link',
+        bodyParagraphs,
+        ctaLabel: 'Manage registration',
+        ctaUrl: manageUrl,
+      }),
+      textBody: `${bodyParagraphs.join('\n\n')}\n\nManage link: ${manageUrl}`,
+    });
+    c.executionCtx.waitUntil(wakeSender(c.env.SENDER));
+    manageLinkSent = true;
+  }
 
   return c.json({
     ...payload,
-    proofToken,
+    manageLinkSent,
   });
 });
 
@@ -197,13 +248,19 @@ ticketLookupRoutes.get('/tickets/:token', async (c) => {
     return jsonError(c, 404, 'NOT_FOUND', 'This ticket link is invalid or has expired.');
   }
 
+  if (verified.p === 'view' && !verified.aid) {
+    return jsonError(c, 404, 'NOT_FOUND', 'This ticket link is invalid or has expired.');
+  }
+
   const db = c.get('db');
   const includeManage = verified.p === 'proof' || verified.p === 'manage';
+  const attendeeScope: AttendeeScope =
+    verified.p === 'view' ? { id: verified.aid! } : 'all';
   const payload = await loadTicketPayload(
     db,
     c.env.TOKEN_SECRET,
     verified.sid,
-    verified.p === 'view' ? verified.aid : undefined,
+    attendeeScope,
     includeManage,
   );
   if (!payload) {

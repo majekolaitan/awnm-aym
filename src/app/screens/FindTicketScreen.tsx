@@ -2,10 +2,11 @@ import { useState } from 'preact/hooks';
 import type { TicketSummary } from '@shared/types';
 import { apiRequest } from '../lib/api';
 import { saveTickets } from '../lib/idb';
+import { RegistrationBadge } from '../components/Badge';
 import { Button } from '../components/Button';
 import { Field, TextInput } from '../components/Field';
 import { AppHeader } from '../components/Nav';
-import { ErrorState } from '../components/States';
+import { Banner, ErrorState } from '../components/States';
 import { TicketCard } from '../components/TicketCard';
 import { Turnstile } from '../components/Turnstile';
 
@@ -23,13 +24,15 @@ interface FoundResponse {
   venue: string;
   town: string;
   unitName: string;
+  contactName: string;
+  contactPhone: string;
   paymentRef: string;
   isGroup: boolean;
   status: TicketSummary['status'];
   feeKobo: number;
   totalDueKobo: number;
   holdExpiresAt: number | null;
-  proofToken: string;
+  manageLinkSent: boolean;
   attendees: Array<{
     id: string;
     number: string;
@@ -61,40 +64,41 @@ export function FindTicketScreen() {
         body: JSON.stringify({ number, contact, turnstileToken }),
       });
       setFound(res);
-      await saveTickets(
-        res.attendees.map((a) => ({
-          submissionId: res.submissionId,
-          attendeeId: a.id,
-          number: a.number,
-          paymentRef: res.paymentRef,
-          isGroup: res.isGroup,
-          eventId: res.eventId,
-          familyId: '',
-          code: res.code,
-          slug: res.slug,
-          eventTitle: res.eventTitle,
-          eventStatus: res.eventStatus,
-          occurrenceKey: res.occurrenceKey,
-          startAt: res.startAt,
-          endAt: res.endAt,
-          allDay: res.allDay,
-          venue: res.venue,
-          town: res.town,
-          unitName: res.unitName,
-          attendeeName: a.name,
-          gender: a.gender,
-          ageGroup: a.ageGroup,
-          status: res.status,
-          attendeeCancelledAt: a.cancelledAt,
-          feeKobo: res.feeKobo,
-          totalDueKobo: res.totalDueKobo,
-          holdExpiresAt: res.holdExpiresAt,
-          viewToken: a.viewToken,
-          proofToken: res.proofToken,
-          isGuest: true,
-          lastCheckedAt: res.checkedAt,
-        })),
-      );
+      if (res.attendees.length > 0) {
+        await saveTickets(
+          res.attendees.map((a) => ({
+            submissionId: res.submissionId,
+            attendeeId: a.id,
+            number: a.number,
+            paymentRef: res.paymentRef,
+            isGroup: res.isGroup,
+            eventId: res.eventId,
+            familyId: '',
+            code: res.code,
+            slug: res.slug,
+            eventTitle: res.eventTitle,
+            eventStatus: res.eventStatus,
+            occurrenceKey: res.occurrenceKey,
+            startAt: res.startAt,
+            endAt: res.endAt,
+            allDay: res.allDay,
+            venue: res.venue,
+            town: res.town,
+            unitName: res.unitName,
+            attendeeName: a.name,
+            gender: a.gender,
+            ageGroup: a.ageGroup,
+            status: res.status,
+            attendeeCancelledAt: a.cancelledAt,
+            feeKobo: res.feeKobo,
+            totalDueKobo: res.totalDueKobo,
+            holdExpiresAt: res.holdExpiresAt,
+            viewToken: a.viewToken,
+            isGuest: true,
+            lastCheckedAt: res.checkedAt,
+          })),
+        );
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No ticket matched those details.');
     } finally {
@@ -138,49 +142,71 @@ export function FindTicketScreen() {
           </form>
         ) : (
           <div class="stack-4">
-            {found.attendees.map((a) => (
-              <TicketCard
-                key={a.id}
-                ticket={{
-                  submissionId: found.submissionId,
-                  attendeeId: a.id,
-                  number: a.number,
-                  paymentRef: found.paymentRef,
-                  isGroup: found.isGroup,
-                  eventId: found.eventId,
-                  familyId: '',
-                  code: found.code,
-                  slug: found.slug,
-                  eventTitle: found.eventTitle,
-                  eventStatus: found.eventStatus,
-                  occurrenceKey: found.occurrenceKey,
-                  startAt: found.startAt,
-                  endAt: found.endAt,
-                  allDay: found.allDay,
-                  venue: found.venue,
-                  town: found.town,
-                  unitName: found.unitName,
-                  attendeeName: a.name,
-                  gender: a.gender,
-                  ageGroup: a.ageGroup,
-                  status: found.status,
-                  attendeeCancelledAt: a.cancelledAt,
-                  feeKobo: found.feeKobo,
-                  totalDueKobo: found.totalDueKobo,
-                  holdExpiresAt: found.holdExpiresAt,
-                  viewToken: a.viewToken,
-                  proofToken: found.proofToken,
-                  lastCheckedAt: found.checkedAt,
-                }}
-              />
-            ))}
-            {(found.status === 'pending_payment' || found.status === 'proof_submitted') && (
-              <a href={`/m/${found.proofToken}`}>
-                <Button variant="primary" fullWidth>
-                  Upload payment proof
-                </Button>
-              </a>
+            {found.manageLinkSent && (
+              <Banner tone="info" icon="bell">
+                We emailed a private link to the booking email address to manage this registration
+                and upload payment proof. Check your inbox and spam folder.
+              </Banner>
             )}
+
+            {found.attendees.length === 0 ? (
+              <div class="stack-2">
+                <h2>{found.eventTitle}</h2>
+                <div class="row-wrap">
+                  <span class="mono">{found.paymentRef}</span>
+                  <RegistrationBadge status={found.status} />
+                </div>
+                <p class="muted">
+                  For privacy, individual group member details are only shown through the private
+                  management link.
+                </p>
+              </div>
+            ) : (
+              found.attendees.map((a) => (
+                <TicketCard
+                  key={a.id}
+                  ticket={{
+                    submissionId: found.submissionId,
+                    attendeeId: a.id,
+                    number: a.number,
+                    paymentRef: found.paymentRef,
+                    isGroup: found.isGroup,
+                    eventId: found.eventId,
+                    familyId: '',
+                    code: found.code,
+                    slug: found.slug,
+                    eventTitle: found.eventTitle,
+                    eventStatus: found.eventStatus,
+                    occurrenceKey: found.occurrenceKey,
+                    startAt: found.startAt,
+                    endAt: found.endAt,
+                    allDay: found.allDay,
+                    venue: found.venue,
+                    town: found.town,
+                    unitName: found.unitName,
+                    attendeeName: a.name,
+                    gender: a.gender,
+                    ageGroup: a.ageGroup,
+                    status: found.status,
+                    attendeeCancelledAt: a.cancelledAt,
+                    feeKobo: found.feeKobo,
+                    totalDueKobo: found.totalDueKobo,
+                    holdExpiresAt: found.holdExpiresAt,
+                    viewToken: a.viewToken,
+                    lastCheckedAt: found.checkedAt,
+                  }}
+                />
+              ))
+            )}
+
+            {!found.manageLinkSent &&
+              (found.status === 'pending_payment' || found.status === 'proof_submitted') && (
+                <Banner tone="info" icon="phone">
+                  No email is on file for this booking. Use the private link saved when registering
+                  to upload payment proof, or contact {found.contactName}
+                  {found.contactPhone ? ` (${found.contactPhone})` : ''}.
+                </Banner>
+              )}
           </div>
         )}
       </div>

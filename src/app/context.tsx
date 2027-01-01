@@ -11,6 +11,7 @@ import {
   requestPersistentStorage,
   setExtraUnits as saveExtraUnitsStorage,
 } from './lib/idb';
+import { unsubscribeFromPush } from './lib/push';
 
 export interface ToastMessage {
   id: number;
@@ -181,6 +182,7 @@ export function AppProvider({
   }, []);
 
   const signOut = useCallback(async () => {
+    await unsubscribeFromPush();
     try {
       await fetch('/api/auth/sign-out', { method: 'POST', credentials: 'same-origin' });
     } catch {

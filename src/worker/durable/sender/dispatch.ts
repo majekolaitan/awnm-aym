@@ -35,6 +35,7 @@ interface JobPayload extends JobTargetPayload {
   title?: string;
   body?: string;
   link?: string;
+  afterSubId?: string;
 }
 
 interface ClaimedEmailRow {
@@ -75,17 +76,23 @@ export async function processJobsBatch(env: Env, db: AppDb, now: number): Promis
     return dueJobs.length > 1;
   }
 
-  const targetSubs = await findTargetPushSubscriptions(db, job.type, payload);
-  const slice = targetSubs.slice(job.position, job.position + PUSH_BATCH_SIZE);
+  const page = await findTargetPushSubscriptions(db, job.type, payload, {
+    afterId: payload.afterSubId,
+    limit: PUSH_BATCH_SIZE,
+  });
+  const slice = page.targets;
+  const lastId = slice[slice.length - 1]?.id;
 
-  // Persist cursor BEFORE sending so a crash cannot double-send
+  // Persist keyset cursor BEFORE sending so deletions/inserts or crashes never skip or double-send
   const nextPos = job.position + slice.length;
-  const finished = nextPos >= targetSubs.length;
+  const finished = slice.length === 0 || !page.hasMore || !lastId;
+  const nextPayload: JobPayload = finished ? payload : { ...payload, afterSubId: lastId };
 
   await db
     .update(jobs)
     .set({
       position: nextPos,
+      payloadJson: JSON.stringify(nextPayload),
       doneAt: finished ? now : null,
       attempts: job.attempts + 1,
       updatedAt: now,
@@ -95,6 +102,7 @@ export async function processJobsBatch(env: Env, db: AppDb, now: number): Promis
   // On first batch of a reminder, write one shared in-app notification row
   if (
     job.position === 0 &&
+    !payload.afterSubId &&
     job.type === 'reminder' &&
     payload.eventId &&
     payload.occurrenceKey

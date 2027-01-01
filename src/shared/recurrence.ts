@@ -338,7 +338,7 @@ export function expand(
 
 export function getAllDayBounds(startAt: number, endAt: number): { startAt: number; endAt: number } {
   const s = toZoneDate(startAt, APP_TIMEZONE);
-  const e = toZoneDate(endAt, APP_TIMEZONE);
+  const e = toZoneDate(Math.max(startAt, endAt - 1), APP_TIMEZONE);
   const normStart = lagosLocalToUtcMs(s.getFullYear(), s.getMonth() + 1, s.getDate(), 0, 0);
   const normEnd = lagosLocalToUtcMs(e.getFullYear(), e.getMonth() + 1, e.getDate(), 23, 59) + 60 * 1000;
   return {

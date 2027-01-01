@@ -76,9 +76,26 @@ export function resolveDateWindow(
   };
 }
 
+function matchesTextAndPlace(
+  occ: EventOccurrence,
+  stateAllowed: Set<string>,
+  townAllowed: Set<string>,
+  queryNorm: string,
+): boolean {
+  if (stateAllowed.size > 0 && !stateAllowed.has(occ.state)) return false;
+  if (townAllowed.size > 0 && !townAllowed.has(stripAccents(occ.town))) return false;
+  if (queryNorm) {
+    const haystack = stripAccents(
+      `${occ.title} ${occ.description} ${occ.venue} ${occ.town}`,
+    );
+    if (!haystack.includes(queryNorm)) return false;
+  }
+  return true;
+}
+
 /**
  * Client-side accent-insensitive discovery across all published/cancelled events.
- * Series appear once with their next matching occurrence.
+ * Series appear once with their next matching occurrence (or most recent when searching past).
  */
 export function searchCatalogue(
   events: ReadonlyArray<PublicEvent>,
@@ -86,8 +103,8 @@ export function searchCatalogue(
   filters: DiscoverFilters,
   nowMs: number,
 ): EventOccurrence[] {
-  const { fromMs, toMs } = resolveDateWindow(filters, nowMs);
-  const queryNorm = filters.query.trim().length >= 2 ? stripAccents(filters.query.trim().slice(0, 40)) : '';
+  const queryNorm =
+    filters.query.trim().length >= 2 ? stripAccents(filters.query.trim().slice(0, 40)) : '';
 
   const areaAllowed = new Set<string>();
   if (filters.areaUnitIds.length > 0) {
@@ -104,34 +121,75 @@ export function searchCatalogue(
   const stateAllowed = new Set(filters.states);
   const townAllowed = new Set(filters.towns.map((t) => stripAccents(t)));
 
+  const candidates = events.filter((ev) => {
+    if (ev.status !== 'published' && ev.status !== 'cancelled') return false;
+    if (categoryAllowed.size > 0 && !categoryAllowed.has(ev.categoryId)) return false;
+    if (organiserAllowed.size > 0 && !organiserAllowed.has(ev.unitId)) return false;
+    if (areaAllowed.size > 0 && !areaAllowed.has(ev.unitId)) return false;
+    return true;
+  });
+
   // Pick one matching occurrence per event family
   const bestByFamily = new Map<string, EventOccurrence>();
 
-  for (const ev of events) {
-    if (ev.status !== 'published' && ev.status !== 'cancelled') continue;
-    if (categoryAllowed.size > 0 && !categoryAllowed.has(ev.categoryId)) continue;
-    if (organiserAllowed.size > 0 && !organiserAllowed.has(ev.unitId)) continue;
-    if (areaAllowed.size > 0 && !areaAllowed.has(ev.unitId)) continue;
+  if (filters.datePreset === 'any' && filters.includePast) {
+    const now = toZoneDate(nowMs, APP_TIMEZONE);
+    const todayStart = lagosLocalToUtcMs(now.getFullYear(), now.getMonth() + 1, now.getDate(), 0, 0);
+    const futureToMs = todayStart + MAX_EXPAND_DAYS * MS_PER_DAY;
+    const pastSeriesFromMs = todayStart - 90 * MS_PER_DAY;
 
-    const occs = expand(ev, ev.exceptions, fromMs, toMs);
-    for (const occ of occs) {
-      if (!filters.includePast && occ.endAt < nowMs) continue;
-      if (stateAllowed.size > 0 && !stateAllowed.has(occ.state)) continue;
-      if (townAllowed.size > 0 && !townAllowed.has(stripAccents(occ.town))) continue;
+    // 1. Future pass across full 186-day window
+    for (const ev of candidates) {
+      const occs = expand(ev, ev.exceptions, nowMs, futureToMs);
+      for (const occ of occs) {
+        if (occ.endAt < nowMs) continue;
+        if (!matchesTextAndPlace(occ, stateAllowed, townAllowed, queryNorm)) continue;
+        const prev = bestByFamily.get(occ.familyId);
+        if (!prev || occ.startAt < prev.startAt) {
+          bestByFamily.set(occ.familyId, occ);
+        }
+        break;
+      }
+    }
 
-      if (queryNorm) {
-        const haystack = stripAccents(
-          `${occ.title} ${occ.description} ${occ.venue} ${occ.town}`,
-        );
-        if (!haystack.includes(queryNorm)) continue;
+    // 2. Past pass only for families without an upcoming match (no 90-day floor for one-off history)
+    for (const ev of candidates) {
+      if (bestByFamily.has(ev.familyId)) continue;
+      let occs: EventOccurrence[];
+      if (!ev.recurrence) {
+        const singleExc = ev.exceptions.find((e) => e.occurrenceKey === 'single');
+        const targetStart = singleExc?.startAt ?? ev.startAt;
+        const targetEnd = singleExc?.endAt ?? (singleExc?.startAt !== undefined && singleExc?.startAt !== null ? singleExc.startAt : ev.endAt);
+        occs = expand(ev, ev.exceptions, targetStart - MS_PER_DAY, Math.max(targetStart, targetEnd) + MS_PER_DAY);
+      } else {
+        occs = expand(ev, ev.exceptions, pastSeriesFromMs, nowMs);
       }
 
-      const prev = bestByFamily.get(occ.familyId);
-      if (!prev || occ.startAt < prev.startAt) {
-        bestByFamily.set(occ.familyId, occ);
+      for (let i = occs.length - 1; i >= 0; i--) {
+        const occ = occs[i];
+        if (!occ) continue;
+        if (!matchesTextAndPlace(occ, stateAllowed, townAllowed, queryNorm)) continue;
+        const prev = bestByFamily.get(occ.familyId);
+        if (!prev || occ.startAt > prev.startAt) {
+          bestByFamily.set(occ.familyId, occ);
+        }
+        break;
       }
-      // Since expand() is sorted ascending, first matching occurrence for this segment wins
-      break;
+    }
+  } else {
+    const { fromMs, toMs } = resolveDateWindow(filters, nowMs);
+    for (const ev of candidates) {
+      const occs = expand(ev, ev.exceptions, fromMs, toMs);
+      for (const occ of occs) {
+        if (!filters.includePast && occ.endAt < nowMs) continue;
+        if (!matchesTextAndPlace(occ, stateAllowed, townAllowed, queryNorm)) continue;
+        const prev = bestByFamily.get(occ.familyId);
+        if (!prev || occ.startAt < prev.startAt) {
+          bestByFamily.set(occ.familyId, occ);
+        }
+        // Since expand() is sorted ascending, first matching occurrence for this segment wins
+        break;
+      }
     }
   }
 

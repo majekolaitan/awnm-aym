@@ -1,4 +1,4 @@
-import { and, isNotNull, lt, eq, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, lt, or, sql } from 'drizzle-orm';
 import {
   ATTENDEE_ANONYMISE_DAYS,
   AUDIT_RETENTION_DAYS,
@@ -8,6 +8,7 @@ import {
 import type { AppDb } from '../db';
 import {
   auditLog,
+  emailQueue,
   events,
   notifications,
   storedFiles,
@@ -16,6 +17,7 @@ import {
 import { deleteStoredFile } from './files';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const EMAIL_QUEUE_RETENTION_DAYS = 7;
 
 /**
  * Daily retention & NDPA 2023 cleanup sweep.
@@ -66,6 +68,23 @@ export async function runRetentionSweep(db: AppDb, kv: KVNamespace, nowMs: numbe
           )`,
   );
 
+  await db.run(
+    sql`UPDATE submissions
+        SET user_id = NULL,
+            email = NULL,
+            phone = NULL,
+            sender_name = NULL,
+            updated_at = ${nowMs}
+        WHERE (user_id IS NOT NULL OR email IS NOT NULL OR phone IS NOT NULL OR sender_name IS NOT NULL)
+          AND event_id IN (
+            SELECT e.id FROM events e
+            WHERE (e.recurrence_json IS NULL AND e.end_at < ${anonCutoff})
+               OR (e.recurrence_json IS NOT NULL
+                   AND submissions.occurrence_key GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+                   AND substr(submissions.occurrence_key, 1, 10) < ${anonCutoffDate})
+          )`,
+  );
+
   // 5. Delete flyers of non-recurring events or ended recurring series more than 12 months ago
   const flyerCutoff = nowMs - FLYER_RETENTION_DAYS * MS_PER_DAY;
   const flyerCutoffDate = new Date(flyerCutoff).toISOString().slice(0, 10);
@@ -92,4 +111,16 @@ export async function runRetentionSweep(db: AppDb, kv: KVNamespace, nowMs: numbe
         .where(eq(events.id, ev.id));
     }
   }
+
+  // 6. Delete sent, dropped, or expired queued emails (containing recipient addresses and private links) after 7 days
+  const emailQueueCutoff = nowMs - EMAIL_QUEUE_RETENTION_DAYS * MS_PER_DAY;
+  await db
+    .delete(emailQueue)
+    .where(
+      or(
+        and(isNotNull(emailQueue.sentAt), lt(emailQueue.sentAt, emailQueueCutoff)),
+        and(isNotNull(emailQueue.droppedAt), lt(emailQueue.droppedAt, emailQueueCutoff)),
+        lt(emailQueue.expiresAt, emailQueueCutoff),
+      ),
+    );
 }

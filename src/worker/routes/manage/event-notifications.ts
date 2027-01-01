@@ -479,7 +479,7 @@ export function buildCancelAndNotifyEventStatements(
     bodyParagraphs: [
       `Unfortunately, ${eventTitle} has been cancelled.`,
       `Reason: ${reason}`,
-      'Please contact the organiser to arrange your refund offline.',
+      'If you have already paid, please contact the organiser to review or arrange your refund offline.',
     ],
   });
   const standardHtml = renderEmailHtml({
@@ -492,7 +492,7 @@ export function buildCancelAndNotifyEventStatements(
   });
 
   // Insert notifications & emails BEFORE transitioning submissions.status so
-  // set-based queries observe pre-cancel status (including paid confirmed refund flags).
+  // set-based queries observe pre-cancel status (including paid confirmed/proof_submitted refund flags).
   return [
     rawDb
       .prepare(
@@ -523,7 +523,7 @@ export function buildCancelAndNotifyEventStatements(
            ?, ?, ?, 0, ?, ?, ?
          FROM submissions
          WHERE event_id = ?
-           AND status = 'confirmed'
+           AND status IN ('confirmed', 'proof_submitted')
            AND fee_kobo > 0
            AND email IS NOT NULL
            AND trim(email) != ''
@@ -545,7 +545,7 @@ export function buildCancelAndNotifyEventStatements(
          FROM submissions
          WHERE event_id = ?
            AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
-           AND NOT (status = 'confirmed' AND fee_kobo > 0)
+           AND NOT (status IN ('confirmed', 'proof_submitted') AND fee_kobo > 0)
            AND email IS NOT NULL
            AND trim(email) != ''
          ON CONFLICT (dedupe_key) DO NOTHING`,
@@ -555,7 +555,10 @@ export function buildCancelAndNotifyEventStatements(
       .prepare(
         `UPDATE submissions
          SET status = 'cancelled',
-             refund_to_arrange = CASE WHEN status = 'confirmed' AND fee_kobo > 0 THEN 1 ELSE 0 END,
+             refund_to_arrange = CASE
+               WHEN status IN ('confirmed', 'proof_submitted') AND fee_kobo > 0 THEN 1
+               ELSE refund_to_arrange
+             END,
              updated_at = ?
          WHERE event_id = ?
            AND status IN ('pending_payment', 'proof_submitted', 'confirmed')`,
@@ -587,7 +590,7 @@ export function buildCancelAndNotifyOccurrenceStatements(
     bodyParagraphs: [
       `The session on ${dateLabel} has been cancelled.`,
       reasonLine,
-      'Please contact the organiser to arrange your refund offline.',
+      'If you have already paid, please contact the organiser to review or arrange your refund offline.',
     ],
   });
   const standardHtml = renderEmailHtml({
@@ -627,7 +630,7 @@ export function buildCancelAndNotifyOccurrenceStatements(
          FROM submissions
          WHERE event_id = ?
            AND occurrence_key = ?
-           AND status = 'confirmed'
+           AND status IN ('confirmed', 'proof_submitted')
            AND fee_kobo > 0
            AND email IS NOT NULL
            AND trim(email) != ''
@@ -650,7 +653,7 @@ export function buildCancelAndNotifyOccurrenceStatements(
          WHERE event_id = ?
            AND occurrence_key = ?
            AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
-           AND NOT (status = 'confirmed' AND fee_kobo > 0)
+           AND NOT (status IN ('confirmed', 'proof_submitted') AND fee_kobo > 0)
            AND email IS NOT NULL
            AND trim(email) != ''
          ON CONFLICT (dedupe_key) DO NOTHING`,
@@ -660,7 +663,10 @@ export function buildCancelAndNotifyOccurrenceStatements(
       .prepare(
         `UPDATE submissions
          SET status = 'cancelled',
-             refund_to_arrange = CASE WHEN status = 'confirmed' AND fee_kobo > 0 THEN 1 ELSE 0 END,
+             refund_to_arrange = CASE
+               WHEN status IN ('confirmed', 'proof_submitted') AND fee_kobo > 0 THEN 1
+               ELSE refund_to_arrange
+             END,
              updated_at = ?
          WHERE event_id = ?
            AND occurrence_key = ?

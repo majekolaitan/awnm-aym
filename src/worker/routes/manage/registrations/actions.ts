@@ -396,7 +396,7 @@ async function applySubmissionAction(
                      ELSE status
                    END,
                    refund_to_arrange = CASE
-                     WHEN status = 'confirmed' AND fee_kobo > 0 THEN 1
+                     WHEN status IN ('confirmed', 'proof_submitted') AND fee_kobo > 0 THEN 1
                      ELSE refund_to_arrange
                    END,
                    total_due_kobo = CASE
@@ -452,7 +452,7 @@ async function applySubmissionAction(
             `UPDATE submissions
              SET status = 'cancelled',
                  refund_to_arrange = CASE
-                   WHEN status = 'confirmed' AND fee_kobo > 0 THEN 1
+                   WHEN status IN ('confirmed', 'proof_submitted') AND fee_kobo > 0 THEN 1
                    ELSE refund_to_arrange
                  END,
                  reason_or_note = ?,

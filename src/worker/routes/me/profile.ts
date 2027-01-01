@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import { CONSENT_VERSION } from '../../../shared/constants';
@@ -252,9 +252,11 @@ profileRoutes.delete('/me', requireAuth, async (c) => {
   const authUser = c.get('user')!;
   const now = Date.now();
 
+  const liveStatuses = ['pending_payment', 'proof_submitted', 'confirmed'];
   const userSubs = await loadUserSubmissionsWithResolved(db, authUser.id, false);
   for (const s of userSubs) {
-    if (s.resolved.startAt > now) {
+    const isLive = liveStatuses.includes(s.status);
+    if (s.resolved.startAt > now && isLive) {
       await db
         .update(submissions)
         .set({
@@ -262,14 +264,18 @@ profileRoutes.delete('/me', requireAuth, async (c) => {
           userId: null,
           email: null,
           phone: null,
-          refundToArrange: s.status === 'confirmed' && s.feeKobo > 0,
+          refundToArrange: sql<boolean>`CASE
+            WHEN ${submissions.refundToArrange} = 1 OR (${submissions.status} IN ('confirmed', 'proof_submitted') AND ${submissions.feeKobo} > 0)
+            THEN 1
+            ELSE 0
+          END`,
           updatedAt: now,
         })
-        .where(eq(submissions.id, s.id));
+        .where(and(eq(submissions.id, s.id), inArray(submissions.status, liveStatuses)));
       await db
         .update(attendees)
         .set({
-          cancelledAt: now,
+          cancelledAt: sql<number>`COALESCE(${attendees.cancelledAt}, ${now})`,
           name: 'Deleted Account',
           normalisedName: 'deleted account',
           phone: null,
@@ -282,7 +288,16 @@ profileRoutes.delete('/me', requireAuth, async (c) => {
     } else {
       await db
         .update(submissions)
-        .set({ userId: null, email: null, phone: null, senderName: null, updatedAt: now })
+        .set({
+          userId: null,
+          email: null,
+          phone: null,
+          senderName: sql<string | null>`CASE
+            WHEN ${submissions.refundToArrange} = 1 THEN ${submissions.senderName}
+            ELSE NULL
+          END`,
+          updatedAt: now,
+        })
         .where(eq(submissions.id, s.id));
       await db
         .update(attendees)

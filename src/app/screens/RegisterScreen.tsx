@@ -23,7 +23,7 @@ export default function RegisterScreen({ code }: { code?: string }) {
     );
   }
 
-  if (!reg.event || !reg.availability || !reg.occDisplay) {
+  if (reg.authLoading || !reg.event || !reg.availability || !reg.occDisplay) {
     return (
       <div>
         <AppHeader backHref="/" title="Register" />

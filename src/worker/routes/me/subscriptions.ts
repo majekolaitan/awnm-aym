@@ -1,11 +1,21 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import { followSchema, pushSubSchema } from '../../../shared/schemas';
-import { jsonError, requireAuth, type AppEnv } from '../../auth/middleware';
-import { assignments, follows, invitations, pushSubscriptions } from '../../db/schema';
+import { checkRateLimit, jsonError, requireAuth, type AppEnv } from '../../auth/middleware';
+import {
+  assignments,
+  eventFamilies,
+  follows,
+  invitations,
+  pushSubscriptions,
+} from '../../db/schema';
 import { writeAudit } from '../../services/audit';
 import { randomId } from '../../services/crypto';
+import { isAllowedPushEndpoint } from '../../services/push';
+
+const MAX_FOLLOWS_PER_OWNER = 100;
+const HOUR_MS = 60 * 60 * 1000;
 
 export const subscriptionRoutes = new Hono<AppEnv>();
 
@@ -32,6 +42,18 @@ subscriptionRoutes.get('/follows', async (c) => {
 subscriptionRoutes.post('/follows', async (c) => {
   const db = c.get('db');
   const user = c.get('user');
+  const ip = c.get('clientIp');
+
+  const rl = await checkRateLimit(
+    db,
+    user ? `follow_u:${user.id}` : `follow_ip:${ip}`,
+    user ? 60 : 30,
+    HOUR_MS,
+  );
+  if (!rl.allowed) {
+    return jsonError(c, 429, 'RATE_LIMITED', 'Too many follow updates. Try again later.');
+  }
+
   const parsed = v.safeParse(followSchema, await c.req.json().catch(() => ({})));
   if (!parsed.success) return jsonError(c, 400, 'VALIDATION_ERROR', 'Invalid follow request.');
 
@@ -40,19 +62,49 @@ subscriptionRoutes.post('/follows', async (c) => {
     return jsonError(c, 400, 'VALIDATION_ERROR', 'Sign in or enable notifications on this device.');
   }
 
+  const fam = await db
+    .select({ id: eventFamilies.id })
+    .from(eventFamilies)
+    .where(eq(eventFamilies.id, familyId))
+    .get();
+  if (!fam) {
+    return jsonError(c, 404, 'NOT_FOUND', 'Event not found.');
+  }
+
   const existing = user
     ? await db
-        .select()
+        .select({ id: follows.id })
         .from(follows)
         .where(and(eq(follows.familyId, familyId), eq(follows.userId, user.id)))
         .get()
     : await db
-        .select()
+        .select({ id: follows.id })
         .from(follows)
         .where(and(eq(follows.familyId, familyId), eq(follows.deviceId, deviceId!)))
         .get();
 
   if (!existing) {
+    const countRow = user
+      ? await db
+          .select({ count: sql<number>`count(*)` })
+          .from(follows)
+          .where(eq(follows.userId, user.id))
+          .get()
+      : await db
+          .select({ count: sql<number>`count(*)` })
+          .from(follows)
+          .where(eq(follows.deviceId, deviceId!))
+          .get();
+
+    if (Number(countRow?.count ?? 0) >= MAX_FOLLOWS_PER_OWNER) {
+      return jsonError(
+        c,
+        400,
+        'VALIDATION_ERROR',
+        `You can follow up to ${MAX_FOLLOWS_PER_OWNER} events at a time.`,
+      );
+    }
+
     await db.insert(follows).values({
       id: randomId('fol'),
       familyId,
@@ -86,8 +138,29 @@ subscriptionRoutes.delete('/follows', async (c) => {
 subscriptionRoutes.post('/push-subscriptions', async (c) => {
   const db = c.get('db');
   const user = c.get('user');
+  const ip = c.get('clientIp');
+
+  const rl = await checkRateLimit(
+    db,
+    user ? `push_u:${user.id}` : `push_ip:${ip}`,
+    20,
+    HOUR_MS,
+  );
+  if (!rl.allowed) {
+    return jsonError(c, 429, 'RATE_LIMITED', 'Too many notification updates. Try again later.');
+  }
+
   const parsed = v.safeParse(pushSubSchema, await c.req.json().catch(() => ({})));
   if (!parsed.success) return jsonError(c, 400, 'VALIDATION_ERROR', 'Invalid push subscription.');
+
+  if (!isAllowedPushEndpoint(parsed.output.endpoint)) {
+    return jsonError(
+      c,
+      400,
+      'VALIDATION_ERROR',
+      'Unsupported push notification service endpoint.',
+    );
+  }
 
   const now = Date.now();
   await db
@@ -117,6 +190,19 @@ subscriptionRoutes.post('/push-subscriptions', async (c) => {
 
 subscriptionRoutes.delete('/push-subscriptions', async (c) => {
   const db = c.get('db');
+  const user = c.get('user');
+  const ip = c.get('clientIp');
+
+  const rl = await checkRateLimit(
+    db,
+    user ? `push_del_u:${user.id}` : `push_del_ip:${ip}`,
+    30,
+    HOUR_MS,
+  );
+  if (!rl.allowed) {
+    return jsonError(c, 429, 'RATE_LIMITED', 'Too many requests. Try again later.');
+  }
+
   const endpoint = c.req.query('endpoint') || '';
   if (!endpoint) return jsonError(c, 400, 'VALIDATION_ERROR', 'Missing endpoint.');
   await db.delete(pushSubscriptions).where(eq(pushSubscriptions.endpoint, endpoint));

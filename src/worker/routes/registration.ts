@@ -117,8 +117,18 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
     return jsonError(c, 400, 'VALIDATION_ERROR', 'A guest registers one person at a time.');
   }
 
-  // Turnstile + rate limit for guest registrations
-  if (!user) {
+  // Rate limit signed-in users; Turnstile + IP rate limit for guests
+  if (user) {
+    const rlUser = await checkRateLimit(db, `user_reg:${user.id}`, 10, 60 * 60 * 1000);
+    if (!rlUser.allowed) {
+      return jsonError(
+        c,
+        429,
+        'RATE_LIMITED',
+        'Too many registrations in the last hour. Try again later.',
+      );
+    }
+  } else {
     const rl = await checkRateLimit(db, `guest_reg:${ip}`, 20, 60 * 60 * 1000);
     if (!rl.allowed) {
       return jsonError(c, 429, 'RATE_LIMITED', 'Too many registrations from this network. Try again later.');
@@ -144,9 +154,18 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
       });
     }
   }
-  const contactEmail = input.email ? input.email.trim().toLowerCase() : null;
+  const submissionEmail = user
+    ? user.email
+    : input.email
+      ? input.email.trim().toLowerCase()
+      : null;
+  const recipientEmail = user
+    ? user.emailVerified
+      ? user.email
+      : null
+    : submissionEmail;
 
-  if (input.mode === 'guest' && !contactPhone && !contactEmail) {
+  if (input.mode === 'guest' && !contactPhone && !submissionEmail) {
     return jsonError(c, 400, 'VALIDATION_ERROR', 'Provide at least a phone number or an email address.', {
       phone: 'Phone or email is required.',
     });
@@ -191,7 +210,7 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
       db,
       evPub.id,
       occKey,
-      contactEmail,
+      submissionEmail,
       contactPhone,
       att,
     );
@@ -221,7 +240,7 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
     userId: user?.id ?? null,
     idempotencyKey,
     isGroup: input.mode === 'group',
-    email: contactEmail ?? user?.email ?? null,
+    email: submissionEmail,
     phone: contactPhone,
     churchLabel: input.churchLabel ?? null,
     status,
@@ -261,7 +280,7 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
 
   const emailQueued = await sendRegistrationNotifications(db, {
     userId: user?.id ?? null,
-    recipientEmail: contactEmail ?? user?.email ?? null,
+    recipientEmail,
     unitId: evPub.unitId,
     evRow,
     occTitle,

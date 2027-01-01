@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import { MAX_RECEIPT_PDF_BYTES } from '../../../shared/constants';
@@ -319,18 +319,29 @@ ticketActionRoutes.post('/tickets/:token/cancel', async (c) => {
     return jsonError(c, 409, 'CONFLICT', 'This registration is already closed.');
   }
 
-  const wasPaidConfirmed = sub.status === 'confirmed' && sub.feeKobo > 0;
+  const refundFlagExpr = sql<boolean>`CASE
+    WHEN ${submissions.refundToArrange} = 1 OR (${submissions.status} IN ('confirmed', 'proof_submitted') AND ${submissions.feeKobo} > 0)
+    THEN 1
+    ELSE 0
+  END`;
+  const liveStatuses = ['pending_payment', 'proof_submitted', 'confirmed'];
 
   if (body.attendeeId) {
     await db
       .update(attendees)
       .set({ cancelledAt: now, updatedAt: now })
-      .where(and(eq(attendees.id, body.attendeeId), eq(attendees.submissionId, sub.id)));
+      .where(
+        and(
+          eq(attendees.id, body.attendeeId),
+          eq(attendees.submissionId, sub.id),
+          isNull(attendees.cancelledAt),
+        ),
+      );
 
     const activeLeft = await db
       .select({ count: sql<number>`count(*)` })
       .from(attendees)
-      .where(and(eq(attendees.submissionId, sub.id), sql`${attendees.cancelledAt} IS NULL`))
+      .where(and(eq(attendees.submissionId, sub.id), isNull(attendees.cancelledAt)))
       .get();
     const remaining = Number(activeLeft?.count ?? 0);
 
@@ -339,37 +350,41 @@ ticketActionRoutes.post('/tickets/:token/cancel', async (c) => {
         .update(submissions)
         .set({
           status: 'cancelled',
-          refundToArrange: wasPaidConfirmed,
+          refundToArrange: refundFlagExpr,
           totalDueKobo: sub.status === 'confirmed' ? sub.totalDueKobo : 0,
           updatedAt: now,
         })
-        .where(eq(submissions.id, sub.id));
+        .where(and(eq(submissions.id, sub.id), inArray(submissions.status, liveStatuses)));
     } else if (sub.status !== 'confirmed') {
       await db
         .update(submissions)
-        .set({ totalDueKobo: remaining * sub.feeKobo, updatedAt: now })
-        .where(eq(submissions.id, sub.id));
-    } else if (wasPaidConfirmed) {
+        .set({
+          totalDueKobo: remaining * sub.feeKobo,
+          refundToArrange: refundFlagExpr,
+          updatedAt: now,
+        })
+        .where(and(eq(submissions.id, sub.id), inArray(submissions.status, liveStatuses)));
+    } else {
       await db
         .update(submissions)
-        .set({ refundToArrange: true, updatedAt: now })
-        .where(eq(submissions.id, sub.id));
+        .set({ refundToArrange: refundFlagExpr, updatedAt: now })
+        .where(and(eq(submissions.id, sub.id), inArray(submissions.status, liveStatuses)));
     }
   } else {
     await db
       .update(submissions)
-      .set({ status: 'cancelled', refundToArrange: wasPaidConfirmed, updatedAt: now })
-      .where(eq(submissions.id, sub.id));
+      .set({ status: 'cancelled', refundToArrange: refundFlagExpr, updatedAt: now })
+      .where(and(eq(submissions.id, sub.id), inArray(submissions.status, liveStatuses)));
     await db
       .update(attendees)
       .set({ cancelledAt: now, updatedAt: now })
-      .where(and(eq(attendees.submissionId, sub.id), sql`${attendees.cancelledAt} IS NULL`));
+      .where(and(eq(attendees.submissionId, sub.id), isNull(attendees.cancelledAt)));
   }
 
   return c.json({ ok: true });
 });
 
-// Claim a guest registration into the signed-in member's account
+// Claim a guest registration into the signed-in member's account (only if unclaimed)
 ticketActionRoutes.post('/tickets/:token/claim', async (c) => {
   const user = c.get('user');
   if (!user) {
@@ -380,10 +395,33 @@ ticketActionRoutes.post('/tickets/:token/claim', async (c) => {
   if (!verified) return jsonError(c, 403, 'FORBIDDEN', 'Invalid private link.');
 
   const db = c.get('db');
-  await db
+  const claimed = await db
     .update(submissions)
     .set({ userId: user.id, updatedAt: Date.now() })
-    .where(eq(submissions.id, verified.sid));
+    .where(and(eq(submissions.id, verified.sid), isNull(submissions.userId)))
+    .returning({ id: submissions.id })
+    .get();
+
+  if (!claimed) {
+    const existing = await db
+      .select({ userId: submissions.userId })
+      .from(submissions)
+      .where(eq(submissions.id, verified.sid))
+      .get();
+
+    if (!existing) {
+      return jsonError(c, 404, 'NOT_FOUND', 'Registration not found.');
+    }
+    if (existing.userId === user.id) {
+      return c.json({ ok: true, alreadyClaimed: true });
+    }
+    return jsonError(
+      c,
+      409,
+      'CONFLICT',
+      'This registration is already linked to another account.',
+    );
+  }
 
   return c.json({ ok: true });
 });

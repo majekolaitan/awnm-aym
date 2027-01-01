@@ -177,10 +177,21 @@ export function CalendarScreen() {
     list.sort((a, b) => a.startAt - b.startAt);
 
     const byDate = new Map<string, EventOccurrence[]>();
+    const minVisibleKey = formatLagosDateKey(fromMs);
+    const maxVisibleKey = formatLagosDateKey(toMs);
     for (const occ of list) {
-      const arr = byDate.get(occ.date) ?? [];
-      arr.push(occ);
-      byDate.set(occ.date, arr);
+      const lastKey = formatLagosDateKey(Math.max(occ.startAt, occ.endAt - 1));
+      let curKey = occ.date < minVisibleKey ? minVisibleKey : occ.date;
+      const endKey = lastKey > maxVisibleKey ? maxVisibleKey : lastKey;
+      let steps = 0;
+      while (curKey <= endKey && steps < 32) {
+        const arr = byDate.get(curKey) ?? [];
+        arr.push(occ);
+        byDate.set(curKey, arr);
+        if (curKey === endKey) break;
+        curKey = addDaysToDateKey(curKey, 1);
+        steps++;
+      }
     }
     return { occurrences: list, eventsByDate: byDate };
   }, [catalogue, feedUnitIds, selY, selM, view, agendaDays]);

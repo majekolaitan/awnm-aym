@@ -30,6 +30,26 @@ export interface JobTargetPayload {
   occurrenceKey?: string;
 }
 
+export interface PushPageOptions {
+  afterId?: string;
+  limit: number;
+}
+
+export interface PushPageResult {
+  targets: PushTarget[];
+  hasMore: boolean;
+}
+
+function paginateById(targets: PushTarget[], opts: PushPageOptions): PushPageResult {
+  const afterId = opts.afterId ?? '';
+  const filtered = afterId ? targets.filter((t) => t.id > afterId) : targets;
+  filtered.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return {
+    targets: filtered.slice(0, opts.limit),
+    hasMore: filtered.length > opts.limit,
+  };
+}
+
 async function filterByPref(
   db: AppDb,
   rows: PushTargetWithUser[],
@@ -53,7 +73,8 @@ export async function findTargetPushSubscriptions(
   db: AppDb,
   jobType: string,
   payload: JobTargetPayload,
-): Promise<PushTarget[]> {
+  page: PushPageOptions,
+): Promise<PushPageResult> {
   if (jobType === 'reminder' || jobType === 'event_changed') {
     const seenEndpoints = new Set<string>();
     const out: PushTargetWithUser[] = [];
@@ -120,7 +141,10 @@ export async function findTargetPushSubscriptions(
       }
     }
 
-    return filterByPref(db, out, jobType === 'reminder' ? 'prefReminders' : 'prefChanges');
+    return paginateById(
+      await filterByPref(db, out, jobType === 'reminder' ? 'prefReminders' : 'prefChanges'),
+      page,
+    );
   }
 
   if (jobType === 'new_event_push' && payload.unitId) {
@@ -166,9 +190,12 @@ export async function findTargetPushSubscriptions(
       })
       .from(pushSubscriptions);
 
-    return subs
-      .filter((s) => s.userId !== null && eligibleUserIds.has(s.userId))
-      .map(({ id, endpoint, p256dh, auth }) => ({ id, endpoint, p256dh, auth }));
+    return paginateById(
+      subs
+        .filter((s) => s.userId !== null && eligibleUserIds.has(s.userId))
+        .map(({ id, endpoint, p256dh, auth }) => ({ id, endpoint, p256dh, auth })),
+      page,
+    );
   }
 
   if (jobType === 'proof_submitted' && payload.unitId) {
@@ -183,7 +210,7 @@ export async function findTargetPushSubscriptions(
       .from(assignments)
       .innerJoin(pushSubscriptions, eq(assignments.userId, pushSubscriptions.userId))
       .where(eq(assignments.unitId, payload.unitId));
-    return filterByPref(db, rows, 'prefPayments');
+    return paginateById(await filterByPref(db, rows, 'prefPayments'), page);
   }
 
   if (jobType === 'event_bank_changed' && payload.eventId) {
@@ -200,7 +227,7 @@ export async function findTargetPushSubscriptions(
       .where(
         and(eq(submissions.eventId, payload.eventId), eq(submissions.status, 'pending_payment')),
       );
-    return filterByPref(db, rows, 'prefPayments');
+    return paginateById(await filterByPref(db, rows, 'prefPayments'), page);
   }
 
   if (
@@ -220,8 +247,8 @@ export async function findTargetPushSubscriptions(
       })
       .from(pushSubscriptions)
       .where(eq(pushSubscriptions.userId, payload.userId));
-    return filterByPref(db, rows, 'prefPayments');
+    return paginateById(await filterByPref(db, rows, 'prefPayments'), page);
   }
 
-  return [];
+  return { targets: [], hasMore: false };
 }

@@ -51,9 +51,15 @@ export function formatDateRange(
     s.getDate() === e.getDate();
 
   if (allDay) {
+    const inclusiveEndMs = Math.max(startAt, endAt - 1);
+    const endLocal = toZoneDate(inclusiveEndMs, tz);
+    const sameAllDay =
+      s.getFullYear() === endLocal.getFullYear() &&
+      s.getMonth() === endLocal.getMonth() &&
+      s.getDate() === endLocal.getDate();
     const startLabel = formatDateTime(startAt, tz, false);
-    if (sameDay) return `${startLabel} (all day)`;
-    return `${startLabel} – ${formatDateTime(endAt, tz, false)}`;
+    if (sameAllDay) return `${startLabel} (all day)`;
+    return `${startLabel} – ${formatDateTime(inclusiveEndMs, tz, false)}`;
   }
 
   if (sameDay) {
@@ -229,8 +235,12 @@ export function formatGoogleCalendarUrl(opts: {
 
   let dates: string;
   if (opts.allDay) {
-    const endPlusOne = opts.endAt + 24 * 60 * 60 * 1000;
-    dates = `${fmtDate(opts.startAt)}/${fmtDate(endPlusOne)}`;
+    const lastD = toZoneDate(Math.max(opts.startAt, opts.endAt - 1), APP_TIMEZONE);
+    const nextAfterLast = new Date(
+      Date.UTC(lastD.getFullYear(), lastD.getMonth(), lastD.getDate() + 1),
+    );
+    const endStr = `${nextAfterLast.getUTCFullYear()}${pad2(nextAfterLast.getUTCMonth() + 1)}${pad2(nextAfterLast.getUTCDate())}`;
+    dates = `${fmtDate(opts.startAt)}/${endStr}`;
   } else {
     dates = `${fmtUtc(opts.startAt)}/${fmtUtc(opts.endAt)}`;
   }

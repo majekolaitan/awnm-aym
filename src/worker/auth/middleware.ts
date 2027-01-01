@@ -178,31 +178,37 @@ export async function checkRateLimit(
   windowMs: number,
 ): Promise<{ allowed: boolean; retryAfterSec: number }> {
   const now = Date.now();
-  const existing = await db
-    .select()
-    .from(appRateLimits)
-    .where(eq(appRateLimits.key, key))
+  const row = await db
+    .insert(appRateLimits)
+    .values({ key, count: 1, windowStart: now })
+    .onConflictDoUpdate({
+      target: appRateLimits.key,
+      set: {
+        count: sql<number>`CASE
+          WHEN ${now} - ${appRateLimits.windowStart} >= ${windowMs} THEN 1
+          WHEN ${appRateLimits.count} <= ${limit} THEN ${appRateLimits.count} + 1
+          ELSE ${appRateLimits.count}
+        END`,
+        windowStart: sql<number>`CASE
+          WHEN ${now} - ${appRateLimits.windowStart} >= ${windowMs} THEN ${now}
+          ELSE ${appRateLimits.windowStart}
+        END`,
+      },
+    })
+    .returning({
+      count: appRateLimits.count,
+      windowStart: appRateLimits.windowStart,
+    })
     .get();
 
-  if (!existing || now - existing.windowStart >= windowMs) {
-    await db
-      .insert(appRateLimits)
-      .values({ key, count: 1, windowStart: now })
-      .onConflictDoUpdate({
-        target: appRateLimits.key,
-        set: { count: 1, windowStart: now },
-      });
-    return { allowed: true, retryAfterSec: 0 };
+  if (!row) {
+    return { allowed: false, retryAfterSec: Math.ceil(windowMs / 1000) };
   }
 
-  if (existing.count >= limit) {
-    const remainingMs = Math.max(1000, windowMs - (now - existing.windowStart));
+  if (row.count > limit) {
+    const remainingMs = Math.max(1000, windowMs - (now - row.windowStart));
     return { allowed: false, retryAfterSec: Math.ceil(remainingMs / 1000) };
   }
 
-  await db
-    .update(appRateLimits)
-    .set({ count: sql`${appRateLimits.count} + 1` })
-    .where(eq(appRateLimits.key, key));
   return { allowed: true, retryAfterSec: 0 };
 }
