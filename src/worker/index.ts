@@ -64,6 +64,9 @@ app.post('/api/auth/email-otp/send-verification-otp', async (c) => {
   if (!email) {
     return jsonError(c, 400, 'VALIDATION_ERROR', 'Enter your email address.');
   }
+  if (body.type !== 'sign-in') {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Unsupported code type.');
+  }
 
   const isLocalDev = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(c.get('origin'));
   const okBot = isLocalDev
@@ -109,11 +112,18 @@ app.post('/api/auth/sign-in/email-otp', async (c) => {
   return auth.handler(c.req.raw);
 });
 
-// Mount Better Auth handler
-app.on(['GET', 'POST'], '/api/auth/*', (c) => {
+// Only expose the Better Auth routes this app uses; block all others (e.g. password reset OTPs)
+const handleAuth = (c: { env: Env; get: (key: 'origin') => string; req: { raw: Request } }) => {
   const auth = createAuth(c.env, c.get('origin'));
   return auth.handler(c.req.raw);
-});
+};
+
+app.post('/api/auth/sign-in/social', handleAuth);
+app.get('/api/auth/callback/google', handleAuth);
+app.get('/api/auth/error', handleAuth);
+app.post('/api/auth/sign-out', handleAuth);
+
+app.all('/api/auth/*', (c) => jsonError(c, 404, 'NOT_FOUND', 'API route not found.'));
 
 // Mount API route modules
 app.route('/api', publicRoutes);
