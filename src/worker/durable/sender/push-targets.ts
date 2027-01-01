@@ -28,6 +28,7 @@ export interface JobTargetPayload {
   unitId?: string;
   userId?: string;
   occurrenceKey?: string;
+  cancelledAt?: number;
 }
 
 export interface PushPageOptions {
@@ -110,6 +111,11 @@ export async function findTargetPushSubscriptions(
     }
 
     if (payload.eventId) {
+      const statusClause =
+        jobType === 'event_changed' && typeof payload.cancelledAt === 'number'
+          ? sql`(${submissions.status} IN ('pending_payment', 'proof_submitted', 'confirmed') OR (${submissions.status} = 'cancelled' AND ${submissions.updatedAt} = ${payload.cancelledAt}))`
+          : sql`${submissions.status} IN ('pending_payment', 'proof_submitted', 'confirmed')`;
+
       const regRows = await db
         .select({
           id: pushSubscriptions.id,
@@ -125,12 +131,9 @@ export async function findTargetPushSubscriptions(
             ? and(
                 eq(submissions.eventId, payload.eventId),
                 eq(submissions.occurrenceKey, payload.occurrenceKey),
-                sql`${submissions.status} IN ('pending_payment', 'proof_submitted', 'confirmed')`,
+                statusClause,
               )
-            : and(
-                eq(submissions.eventId, payload.eventId),
-                sql`${submissions.status} IN ('pending_payment', 'proof_submitted', 'confirmed')`,
-              ),
+            : and(eq(submissions.eventId, payload.eventId), statusClause),
         );
 
       for (const r of regRows) {

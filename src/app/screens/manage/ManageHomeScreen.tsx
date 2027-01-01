@@ -20,9 +20,16 @@ interface ManagedUnitItem {
   bank: BankAccount | null;
 }
 
+interface OrphanedEventItem extends ManagedEvent {
+  unitName: string;
+  unitActive: boolean;
+  pendingProofCount: number;
+}
+
 interface OverviewRes {
   units: ManagedUnitItem[];
   events: Array<ManagedEvent & { pendingProofCount: number }>;
+  orphanedEvents?: OrphanedEventItem[];
 }
 
 export default function ManageHomeScreen() {
@@ -163,6 +170,54 @@ export default function ManageHomeScreen() {
                 ))
               )}
             </section>
+
+            {admin && (data.orphanedEvents?.length ?? 0) > 0 && (
+              <section class="stack-2">
+                <h2>Orphaned &amp; deactivated unit events</h2>
+                <p class="muted">
+                  Mission admin access for units with no active leader or marked inactive.
+                </p>
+                {data.orphanedEvents!.map((ev) => (
+                  <div key={ev.id} class="manage-row">
+                    <div class="row-wrap">
+                      <strong>{ev.title}</strong>
+                      <EventStatusBadge status={ev.status} />
+                      {ev.pendingProofCount > 0 && (
+                        <span class="manage-proof-note">
+                          {ev.pendingProofCount} proof to review
+                        </span>
+                      )}
+                    </div>
+                    <div class="muted tabular manage-meta">
+                      {ev.unitName}
+                      {ev.unitActive ? ' (no active leader)' : ' (inactive unit)'} ·{' '}
+                      {formatDateTime(ev.startAt, 'Africa/Lagos', !ev.allDay)}
+                    </div>
+                    <div class="row-wrap">
+                      <a href={`/manage/events/${ev.id}`}>
+                        <Button variant="secondary" compact>
+                          View / Hide
+                        </Button>
+                      </a>
+                      {ev.registration.enabled && (
+                        <a href={`/manage/events/${ev.id}/registrations`}>
+                          <Button variant="secondary" compact>
+                            Registrations
+                          </Button>
+                        </a>
+                      )}
+                      {ev.status === 'published' && (
+                        <a href={`/e/${ev.slug}-${ev.code}`}>
+                          <Button variant="quiet" compact>
+                            View page
+                          </Button>
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </section>
+            )}
 
             <section class="stack-2">
               <h2>Saved bank accounts</h2>

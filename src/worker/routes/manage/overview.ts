@@ -1,16 +1,37 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
-import { canEditBankAccount, getPublishableUnits } from '../../../shared/permissions';
+import { canEditBankAccount, getPublishableUnits, isMissionAdmin } from '../../../shared/permissions';
 import { bankAccountSchema } from '../../../shared/schemas';
 import { jsonError, type AppEnv } from '../../auth/middleware';
 import { chunkArray } from '../../db';
-import { events, submissions, units } from '../../db/schema';
+import { assignments, events, submissions, units } from '../../db/schema';
 import { writeAudit } from '../../services/audit';
 import { loadEventsWithFamiliesAndExceptions, mapManagedEvent } from '../../services/events';
 import { storeFlyer } from '../../services/files';
 import { createNotification } from '../../services/notify';
 import { getAllUnits, toUnit } from './shared';
+
+async function loadPendingProofCounts(
+  db: AppEnv['Variables']['db'],
+  eventIds: ReadonlyArray<string>,
+): Promise<Map<string, number>> {
+  const pendingMap = new Map<string, number>();
+  for (const chunk of chunkArray(eventIds)) {
+    const pendingRows = await db
+      .select({
+        eventId: submissions.eventId,
+        count: sql<number>`count(*)`,
+      })
+      .from(submissions)
+      .where(and(inArray(submissions.eventId, chunk), eq(submissions.status, 'proof_submitted')))
+      .groupBy(submissions.eventId);
+    for (const r of pendingRows) {
+      pendingMap.set(r.eventId, Number(r.count));
+    }
+  }
+  return pendingMap;
+}
 
 export const overviewRoutes = new Hono<AppEnv>();
 
@@ -19,8 +40,11 @@ overviewRoutes.get('/overview', async (c) => {
   const db = c.get('db');
   const user = c.get('user')!;
   const allUnits = await getAllUnits(db);
+  const unitMap = new Map(allUnits.map((u) => [u.id, u]));
+  const admin = isMissionAdmin(user.assignments, user.isSuperAdmin);
   const publishable = getPublishableUnits(user.assignments, user.isSuperAdmin, allUnits);
   const unitIds = publishable.map((u) => u.id);
+  const unitIdSet = new Set(unitIds);
 
   const unitRows: Array<typeof units.$inferSelect> = [];
   for (const chunk of chunkArray(unitIds)) {
@@ -35,32 +59,39 @@ overviewRoutes.get('/overview', async (c) => {
   }
   evRows.sort((a, b) => b.updatedAt - a.updatedAt);
 
-  const rel = await loadEventsWithFamiliesAndExceptions(db, evRows);
-  const managed = evRows
-    .map((ev) => {
-      const r = rel.get(ev.id);
-      return r ? mapManagedEvent(ev, r.fam, r.excs) : null;
-    })
-    .filter((x): x is NonNullable<typeof x> => x !== null);
+  const orphanedEvRows: Array<typeof events.$inferSelect> = [];
+  if (admin) {
+    const activeLeaderRows = await db
+      .selectDistinct({ unitId: assignments.unitId })
+      .from(assignments);
+    const unitsWithLeaders = new Set(activeLeaderRows.map((r) => r.unitId));
+    const orphanedUnitIds = allUnits
+      .filter((u) => !unitIdSet.has(u.id) && (!u.active || !unitsWithLeaders.has(u.id)))
+      .map((u) => u.id);
 
-  // Pending proof counts per event
-  const pendingMap = new Map<string, number>();
-  const evIds = evRows.map((e) => e.id);
-  for (const chunk of chunkArray(evIds)) {
-    const pendingRows = await db
-      .select({
-        eventId: submissions.eventId,
-        count: sql<number>`count(*)`,
-      })
-      .from(submissions)
-      .where(
-        and(inArray(submissions.eventId, chunk), eq(submissions.status, 'proof_submitted')),
-      )
-      .groupBy(submissions.eventId);
-    for (const r of pendingRows) {
-      pendingMap.set(r.eventId, Number(r.count));
+    for (const chunk of chunkArray(orphanedUnitIds)) {
+      const batch = await db.select().from(events).where(inArray(events.unitId, chunk));
+      orphanedEvRows.push(...batch);
     }
+    orphanedEvRows.sort((a, b) => b.updatedAt - a.updatedAt);
   }
+
+  const allLoadedRows = [...evRows, ...orphanedEvRows];
+  const rel = await loadEventsWithFamiliesAndExceptions(db, allLoadedRows);
+  const mapList = (rows: ReadonlyArray<typeof events.$inferSelect>) =>
+    rows
+      .map((ev) => {
+        const r = rel.get(ev.id);
+        return r ? mapManagedEvent(ev, r.fam, r.excs) : null;
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+  const managed = mapList(evRows);
+  const orphanedManaged = mapList(orphanedEvRows);
+  const pendingMap = await loadPendingProofCounts(
+    db,
+    allLoadedRows.map((e) => e.id),
+  );
 
   return c.json({
     units: unitRows.map((u) => ({
@@ -78,6 +109,15 @@ overviewRoutes.get('/overview', async (c) => {
       ...ev,
       pendingProofCount: pendingMap.get(ev.id) ?? 0,
     })),
+    orphanedEvents: orphanedManaged.map((ev) => {
+      const u = unitMap.get(ev.unitId);
+      return {
+        ...ev,
+        unitName: u?.name ?? '',
+        unitActive: u?.active ?? false,
+        pendingProofCount: pendingMap.get(ev.id) ?? 0,
+      };
+    }),
   });
 });
 

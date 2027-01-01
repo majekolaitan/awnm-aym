@@ -226,6 +226,15 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
   }
   const input = parsed.output;
 
+  if (input.version !== undefined && input.version !== existing.version) {
+    return jsonError(
+      c,
+      409,
+      'STALE_VERSION',
+      'This series was changed by someone else. Reload and try again.',
+    );
+  }
+
   if (input.status === 'draft') {
     return jsonError(
       c,
@@ -395,6 +404,15 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
     );
   }
 
+  if (existing.seriesEndDate && splitDate > existing.seriesEndDate) {
+    return jsonError(
+      c,
+      409,
+      'CONFLICT',
+      `This series segment ends on ${existing.seriesEndDate}. Edit the following segment instead.`,
+    );
+  }
+
   // Block removing future dates that have live registrations
   const futureLive = await db
     .selectDistinct({ occurrenceKey: submissions.occurrenceKey })
@@ -416,7 +434,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
       endAt: input.endAt,
       allDay: input.allDay,
       recurrenceJson: nextRecurrenceJson,
-      seriesEndDate: null,
+      seriesEndDate: existing.seriesEndDate,
     },
     fam,
     [],
@@ -477,7 +495,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
            ?, ?, ?, 'Africa/Lagos',
            ?, ?, ?, ?, ?, ?,
            ?, ?, ?,
-           ?, NULL, ?,
+           ?, ?, ?,
            'published', ?, 0, ?,
            ?, ?, ?, ?, ?,
            ?, ?, ?,
@@ -509,6 +527,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
         contactPhone,
         input.flyerKey,
         nextRecurrenceJson,
+        existing.seriesEndDate,
         id,
         JSON.stringify(input.reminders),
         existing.notifiedAt,

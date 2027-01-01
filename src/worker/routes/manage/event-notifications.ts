@@ -468,9 +468,16 @@ export async function notifyEventScheduleChanged(
 
 export function buildCancelAndNotifyEventStatements(
   rawDb: D1Database,
-  params: { eventId: string; eventTitle: string; reason: string; now: number },
+  params: {
+    eventId: string;
+    fam?: FamilyRow;
+    eventTitle: string;
+    reason: string;
+    now: number;
+    guardVersion?: number;
+  },
 ): D1PreparedStatement[] {
-  const { eventId, eventTitle, reason, now } = params;
+  const { eventId, fam, eventTitle, reason, now, guardVersion } = params;
   const expiresAt = now + EMAIL_DROP_AFTER_MS;
   const subject = `Cancelled: ${eventTitle}`;
   const textBody = `${eventTitle} has been cancelled. Reason: ${reason}`;
@@ -491,9 +498,19 @@ export function buildCancelAndNotifyEventStatements(
     ],
   });
 
-  // Insert notifications & emails BEFORE transitioning submissions.status so
-  // set-based queries observe pre-cancel status (including paid confirmed/proof_submitted refund flags).
-  return [
+  const andGuardClause =
+    guardVersion !== undefined
+      ? `AND EXISTS (
+           SELECT 1 FROM events
+           WHERE id = ? AND status = 'cancelled' AND version = ? AND updated_at = ?
+         )`
+      : '';
+  const guardBinds: Array<string | number> =
+    guardVersion !== undefined ? [eventId, guardVersion, now] : [];
+
+  // Insert notifications, emails, and push job BEFORE transitioning submissions.status so
+  // set-based queries observe pre-cancel status (including paid refund flags).
+  const stmts: D1PreparedStatement[] = [
     rawDb
       .prepare(
         `INSERT INTO notifications (id, audience_type, audience_id, type, title, body, link, created_at)
@@ -506,9 +523,10 @@ export function buildCancelAndNotifyEventStatements(
          FROM submissions
          WHERE event_id = ?
            AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
-           AND user_id IS NOT NULL`,
+           AND user_id IS NOT NULL
+           ${andGuardClause}`,
       )
-      .bind(clip(`Cancelled: ${eventTitle}`, 140), clip(reason, 500), now, eventId),
+      .bind(clip(`Cancelled: ${eventTitle}`, 140), clip(reason, 500), now, eventId, ...guardBinds),
     rawDb
       .prepare(
         `INSERT INTO email_queue (
@@ -527,9 +545,10 @@ export function buildCancelAndNotifyEventStatements(
            AND fee_kobo > 0
            AND email IS NOT NULL
            AND trim(email) != ''
+           ${andGuardClause}
          ON CONFLICT (dedupe_key) DO NOTHING`,
       )
-      .bind(subject, refundHtml, textBody, expiresAt, now, now, eventId),
+      .bind(subject, refundHtml, textBody, expiresAt, now, now, eventId, ...guardBinds),
     rawDb
       .prepare(
         `INSERT INTO email_queue (
@@ -548,9 +567,42 @@ export function buildCancelAndNotifyEventStatements(
            AND NOT (status IN ('confirmed', 'proof_submitted') AND fee_kobo > 0)
            AND email IS NOT NULL
            AND trim(email) != ''
+           ${andGuardClause}
          ON CONFLICT (dedupe_key) DO NOTHING`,
       )
-      .bind(subject, standardHtml, textBody, expiresAt, now, now, eventId),
+      .bind(subject, standardHtml, textBody, expiresAt, now, now, eventId, ...guardBinds),
+  ];
+
+  if (fam) {
+    stmts.push(
+      rawDb
+        .prepare(
+          `INSERT INTO jobs (id, dedupe_key, type, payload_json, run_at, position, attempts, created_at, updated_at)
+           SELECT ?, ?, 'event_changed', ?, ?, 0, 0, ?, ?
+           WHERE 1 = 1 ${andGuardClause}
+           ON CONFLICT (dedupe_key) DO NOTHING`,
+        )
+        .bind(
+          randomId('job'),
+          `ev_cancel_push:${eventId}:${now}`,
+          JSON.stringify({
+            eventId,
+            familyId: fam.id,
+            occurrenceKey: '',
+            cancelledAt: now,
+            title: `Cancelled: ${eventTitle}`,
+            body: clip(reason, 500),
+            link: `/e/${fam.slug}-${fam.code}`,
+          }),
+          now,
+          now,
+          now,
+          ...guardBinds,
+        ),
+    );
+  }
+
+  stmts.push(
     rawDb
       .prepare(
         `UPDATE submissions
@@ -561,10 +613,13 @@ export function buildCancelAndNotifyEventStatements(
              END,
              updated_at = ?
          WHERE event_id = ?
-           AND status IN ('pending_payment', 'proof_submitted', 'confirmed')`,
+           AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
+           ${andGuardClause}`,
       )
-      .bind(now, eventId),
-  ];
+      .bind(now, eventId, ...guardBinds),
+  );
+
+  return stmts;
 }
 
 export function buildCancelAndNotifyOccurrenceStatements(

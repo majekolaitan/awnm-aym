@@ -10,6 +10,7 @@ import {
   formatWhatsAppUrl,
   isValidHttpUrl,
 } from '@shared/format';
+import { isMissionAdmin } from '@shared/permissions';
 import { describeRule, expand } from '@shared/recurrence';
 import type { AvailabilityInfo, EventOccurrence, PublicEvent } from '@shared/types';
 import { useApp } from '../context';
@@ -144,6 +145,7 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
   const category = categories.find((c) => c.id === event?.categoryId);
   const unit = units.find((u) => u.id === event?.unitId);
   const isFollowing = event ? followedFamilyIds.has(event.familyId) : false;
+  const isAdmin = profile ? isMissionAdmin(profile.assignments, profile.isSuperAdmin) : false;
 
   const handleRemind = async () => {
     if (!event) return;
@@ -324,6 +326,14 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
                 <Icon name="calendar" size={18} />
                 <span>Add to calendar</span>
               </Button>
+              {isAdmin && (
+                <a href={`/manage/events/${encodeURIComponent(event.id)}`}>
+                  <Button variant="quiet" compact>
+                    <Icon name="shield" size={18} />
+                    <span>Manage / Hide</span>
+                  </Button>
+                </a>
+              )}
             </div>
 
             {occurrence.description && (

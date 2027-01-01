@@ -362,7 +362,17 @@ eventCrudRoutes.put('/events/:id', async (c) => {
     );
   }
 
-  if (existing.status === 'published' && dateOrVenueChanged && fam) {
+  if (firstPublish && fam && input.notifyMembers) {
+    await notifyNewPublishedEvent(db, {
+      unit,
+      eventId: id,
+      title: input.title,
+      startAt: input.startAt,
+      venue: input.onlineOnly ? 'Online' : input.venue,
+      slug: fam.slug,
+      code: fam.code,
+    });
+  } else if (existing.status === 'published' && dateOrVenueChanged && fam) {
     await notifyEventScheduleChanged(rawDb, {
       eventId: id,
       fam,
@@ -379,7 +389,7 @@ eventCrudRoutes.put('/events/:id', async (c) => {
 
   c.executionCtx.waitUntil(
     (async () => {
-      if (existing.status === 'published' && scheduleChanged && fam) {
+      if ((firstPublish || (existing.status === 'published' && scheduleChanged)) && fam) {
         const updatedRow = await db.select().from(events).where(eq(events.id, id)).get();
         if (updatedRow) {
           await notifyOverlapLeaders(rawDb, db, allUnits, mapPublicEvent(updatedRow, fam, []));
@@ -430,26 +440,62 @@ eventCrudRoutes.post('/events/:id/cancel', async (c) => {
     return jsonError(c, 403, 'FORBIDDEN', 'You cannot cancel this event.');
   }
 
+  if (existing.status !== 'published') {
+    return jsonError(c, 409, 'CONFLICT', 'Only published events can be cancelled.');
+  }
+
+  const fam = await db
+    .select()
+    .from(eventFamilies)
+    .where(eq(eventFamilies.id, existing.familyId))
+    .get();
+
   const now = Date.now();
+  const nextVersion = existing.version + 1;
   const reason = (body.reason ?? '').trim().slice(0, 300) || 'Cancelled by organiser';
 
-  await c.env.DB.batch([
+  const [cancelRes] = await c.env.DB.batch([
     c.env.DB.prepare(
       `UPDATE events
        SET status = 'cancelled', cancelled_reason = ?, pre_hide_status = NULL, version = version + 1, updated_at = ?
-       WHERE id = ?`,
+       WHERE id = ? AND status = 'published'`,
     ).bind(reason, now, id),
     ...buildCancelAndNotifyEventStatements(c.env.DB, {
       eventId: id,
+      fam,
       eventTitle: existing.title,
       reason,
       now,
+      guardVersion: nextVersion,
     }),
     c.env.DB.prepare(
       `INSERT INTO audit_log (id, actor_user_id, actor_label, action, target_type, target_id, details, created_at)
-       VALUES (?, ?, ?, 'event_cancelled', 'event', ?, ?, ?)`,
-    ).bind(randomId('aud'), user.id, user.email, id, `${existing.title}: ${reason}`.slice(0, 1000), now),
+       SELECT ?, ?, ?, 'event_cancelled', 'event', ?, ?, ?
+       WHERE EXISTS (
+         SELECT 1 FROM events
+         WHERE id = ? AND status = 'cancelled' AND version = ? AND updated_at = ?
+       )`,
+    ).bind(
+      randomId('aud'),
+      user.id,
+      user.email,
+      id,
+      `${existing.title}: ${reason}`.slice(0, 1000),
+      now,
+      id,
+      nextVersion,
+      now,
+    ),
   ]);
+
+  if (!cancelRes?.meta?.changes || cancelRes.meta.changes === 0) {
+    return jsonError(
+      c,
+      409,
+      'CONFLICT',
+      'Only published events can be cancelled, or this event was just changed. Reload and try again.',
+    );
+  }
 
   c.executionCtx.waitUntil(
     (async () => {
