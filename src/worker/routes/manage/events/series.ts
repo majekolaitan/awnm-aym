@@ -12,9 +12,9 @@ import { mapPublicEvent } from '../../../services/events';
 import { refreshCatalogue, wakeSender } from '../../../services/notify';
 import {
   buildCancelAndNotifyOccurrenceStatements,
+  buildEventBankChangedStatementsIfChanged,
   buildEventScheduleChangedStatements,
   buildNotifyOccurrenceUpdatedStatements,
-  notifyEventBankChanged,
   notifyEventScheduleChanged,
   notifyOverlapLeaders,
 } from '../event-notifications';
@@ -258,10 +258,6 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
     scheduleChanged ||
     existing.onlineOnly !== input.onlineOnly ||
     existing.venue !== (input.onlineOnly ? '' : input.venue);
-  const bankChanged =
-    existing.bankAccountNumber !== (input.bank?.accountNumber ?? null) ||
-    existing.bankName !== (input.bank?.bankName ?? null) ||
-    existing.bankAccountName !== (input.bank?.accountName ?? null);
   const rawDb = c.env.DB;
 
   // On the first occurrence, "This and following" edits the whole series (Spec §6)
@@ -307,6 +303,16 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
         updatedAt: now,
         guardVersion: nextVersion,
       }),
+      ...buildEventBankChangedStatementsIfChanged(rawDb, {
+        existing,
+        nextBank: input.bank,
+        actor: user,
+        unit,
+        eventId: id,
+        title: input.title,
+        now,
+        guardVersion: nextVersion,
+      }),
     ];
 
     if (rawBody.clashOverride) {
@@ -341,16 +347,6 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
         'STALE_VERSION',
         'This series was changed by someone else. Reload and try again.',
       );
-    }
-
-    if (bankChanged) {
-      await notifyEventBankChanged(rawDb, {
-        actor: user,
-        unit,
-        eventId: id,
-        title: input.title,
-        now,
-      });
     }
 
     if (dateOrVenueChanged) {
@@ -604,6 +600,19 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
       }),
     );
   }
+
+  batchStmts.push(
+    ...buildEventBankChangedStatementsIfChanged(rawDb, {
+      existing,
+      nextBank: input.bank,
+      actor: user,
+      unit,
+      eventId: newEventId,
+      title: input.title,
+      now,
+      requireEventExists: true,
+    }),
+  );
 
   const [truncateResult] = await rawDb.batch(batchStmts);
   if (!truncateResult?.meta?.changes || truncateResult.meta.changes === 0) {

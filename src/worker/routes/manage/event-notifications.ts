@@ -3,7 +3,7 @@ import { findClashes } from '../../../shared/clashes';
 import { EMAIL_DROP_AFTER_MS } from '../../../shared/constants';
 import { formatDateTime } from '../../../shared/format';
 import type { expand } from '../../../shared/recurrence';
-import type { Unit } from '../../../shared/types';
+import type { BankAccount, Unit } from '../../../shared/types';
 import { events, type eventFamilies } from '../../db/schema';
 import { randomId } from '../../services/crypto';
 import { renderEmailHtml } from '../../services/email';
@@ -129,17 +129,73 @@ export async function notifyNewPublishedEvent(
   });
 }
 
-export async function notifyEventBankChanged(
+export function hasEventBankChanged(
+  existing: Pick<
+    typeof events.$inferSelect,
+    'bankName' | 'bankAccountName' | 'bankAccountNumber'
+  >,
+  nextBank: BankAccount | null | undefined,
+): boolean {
+  return (
+    (existing.bankAccountNumber ?? null) !== (nextBank?.accountNumber ?? null) ||
+    (existing.bankName ?? null) !== (nextBank?.bankName ?? null) ||
+    (existing.bankAccountName ?? null) !== (nextBank?.accountName ?? null)
+  );
+}
+
+export function buildEventBankChangedStatementsIfChanged(
   rawDb: D1Database,
   params: {
+    existing: Pick<
+      typeof events.$inferSelect,
+      'status' | 'bankName' | 'bankAccountName' | 'bankAccountNumber'
+    >;
+    nextBank: BankAccount | null | undefined;
     actor: { id: string; email: string; name: string };
     unit: Unit;
     eventId: string;
     title: string;
     now: number;
+    guardVersion?: number;
+    requireEventExists?: boolean;
   },
-) {
-  const { actor, unit, eventId, title, now } = params;
+): D1PreparedStatement[] {
+  const {
+    existing,
+    nextBank,
+    actor,
+    unit,
+    eventId,
+    title,
+    now,
+    guardVersion,
+    requireEventExists = false,
+  } = params;
+
+  if (existing.status === 'draft' || !hasEventBankChanged(existing, nextBank)) {
+    return [];
+  }
+
+  const hasGuard = guardVersion !== undefined || requireEventExists;
+  const whereGuardClause =
+    guardVersion !== undefined
+      ? 'WHERE EXISTS (SELECT 1 FROM events WHERE id = ? AND version = ? AND updated_at = ?)'
+      : requireEventExists
+        ? 'WHERE EXISTS (SELECT 1 FROM events WHERE id = ?)'
+        : '';
+  const andGuardClause =
+    guardVersion !== undefined
+      ? 'AND EXISTS (SELECT 1 FROM events WHERE id = ? AND version = ? AND updated_at = ?)'
+      : requireEventExists
+        ? 'AND EXISTS (SELECT 1 FROM events WHERE id = ?)'
+        : '';
+  const guardBinds: Array<string | number> =
+    guardVersion !== undefined
+      ? [eventId, guardVersion, now]
+      : requireEventExists
+        ? [eventId]
+        : [];
+
   const expiresAt = now + EMAIL_DROP_AFTER_MS;
   const htmlBody = renderEmailHtml({
     title: 'Payment account updated',
@@ -156,11 +212,12 @@ export async function notifyEventBankChanged(
     link: '/tickets',
   });
 
-  await rawDb.batch([
+  return [
     rawDb
       .prepare(
         `INSERT INTO audit_log (id, actor_user_id, actor_label, action, target_type, target_id, details, created_at)
-         VALUES (?, ?, ?, 'event_bank_updated', 'event', ?, ?, ?)`,
+         SELECT ?, ?, ?, 'event_bank_updated', 'event', ?, ?, ?
+         ${whereGuardClause}`,
       )
       .bind(
         randomId('aud'),
@@ -169,17 +226,20 @@ export async function notifyEventBankChanged(
         eventId,
         clip(`Bank account updated on ${title}`, 1000),
         now,
+        ...guardBinds,
       ),
     rawDb
       .prepare(
         `INSERT INTO notifications (id, audience_type, audience_id, type, title, body, link, created_at)
-         VALUES (?, 'mission_admins', 'all', 'bank_changed', 'Event bank account updated', ?, ?, ?)`,
+         SELECT ?, 'mission_admins', 'all', 'bank_changed', 'Event bank account updated', ?, ?, ?
+         ${whereGuardClause}`,
       )
       .bind(
         randomId('nt'),
         clip(`${actor.name} updated the bank account on "${title}" (${unit.name}).`, 500),
         clip(`/manage/events/${eventId}`, 300),
         now,
+        ...guardBinds,
       ),
     rawDb
       .prepare(
@@ -196,12 +256,14 @@ export async function notifyEventBankChanged(
          FROM submissions
          WHERE event_id = ?
            AND status = 'pending_payment'
-           AND user_id IS NOT NULL`,
+           AND user_id IS NOT NULL
+           ${andGuardClause}`,
       )
       .bind(
         clip(`The bank account for ${title} was updated. Check your ticket before transferring.`, 500),
         now,
         eventId,
+        ...guardBinds,
       ),
     rawDb
       .prepare(
@@ -220,6 +282,7 @@ export async function notifyEventBankChanged(
            AND status = 'pending_payment'
            AND email IS NOT NULL
            AND trim(email) != ''
+           ${andGuardClause}
          ON CONFLICT (dedupe_key) DO NOTHING`,
       )
       .bind(
@@ -231,6 +294,7 @@ export async function notifyEventBankChanged(
         now,
         now,
         eventId,
+        ...guardBinds,
       ),
     rawDb
       .prepare(
@@ -240,6 +304,7 @@ export async function notifyEventBankChanged(
            SELECT 1 FROM submissions
            WHERE event_id = ? AND status = 'pending_payment'
          )
+         ${hasGuard ? andGuardClause : ''}
          ON CONFLICT (dedupe_key) DO NOTHING`,
       )
       .bind(
@@ -250,8 +315,9 @@ export async function notifyEventBankChanged(
         now,
         now,
         eventId,
+        ...guardBinds,
       ),
-  ]);
+  ];
 }
 
 export function buildEventScheduleChangedStatements(

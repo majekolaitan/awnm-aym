@@ -21,7 +21,7 @@ import {
 import { refreshCatalogue, wakeSender } from '../../../services/notify';
 import {
   buildCancelAndNotifyEventStatements,
-  notifyEventBankChanged,
+  buildEventBankChangedStatementsIfChanged,
   notifyEventScheduleChanged,
   notifyNewPublishedEvent,
   notifyOverlapLeaders,
@@ -256,10 +256,6 @@ eventCrudRoutes.put('/events/:id', async (c) => {
     scheduleChanged ||
     existing.onlineOnly !== input.onlineOnly ||
     existing.venue !== (input.onlineOnly ? '' : input.venue);
-  const bankChanged =
-    existing.bankAccountNumber !== (input.bank?.accountNumber ?? null) ||
-    existing.bankName !== (input.bank?.bankName ?? null) ||
-    existing.bankAccountName !== (input.bank?.accountName ?? null);
   const firstPublish = existing.status === 'draft' && input.status === 'published';
 
   // Verify and plan occurrenceKey migration for whole-series schedule edits
@@ -309,6 +305,16 @@ eventCrudRoutes.put('/events/:id', async (c) => {
       updatedAt: now,
       guardVersion: nextVersion,
     }),
+    ...buildEventBankChangedStatementsIfChanged(rawDb, {
+      existing,
+      nextBank: input.bank,
+      actor: user,
+      unit,
+      eventId: id,
+      title: input.title,
+      now,
+      guardVersion: nextVersion,
+    }),
   ];
 
   if (input.clashOverride && input.status === 'published') {
@@ -343,16 +349,6 @@ eventCrudRoutes.put('/events/:id', async (c) => {
       'STALE_VERSION',
       'This event was changed by someone else. Reload and try again.',
     );
-  }
-
-  if (bankChanged && existing.status === 'published') {
-    await notifyEventBankChanged(rawDb, {
-      actor: user,
-      unit,
-      eventId: id,
-      title: input.title,
-      now,
-    });
   }
 
   if (existing.status === 'published' && dateOrVenueChanged && fam) {
