@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, lt, or, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { extractEventCodeFromParam } from '../../shared/format';
 import { expand, findOccurrenceByKey, getNextOccurrence } from '../../shared/recurrence';
@@ -44,7 +44,12 @@ publicRoutes.get('/events/past', async (c) => {
   const db = c.get('db');
   const beforeParam = Number(c.req.query('before') || Date.now());
   const before = Number.isFinite(beforeParam) ? beforeParam : Date.now();
+  const beforeId = c.req.query('beforeId') || '';
   const limit = 50;
+
+  const cursorClause = beforeId
+    ? or(lt(events.endAt, before), and(eq(events.endAt, before), lt(events.id, beforeId)))
+    : lt(events.endAt, before);
 
   const rows = await db
     .select()
@@ -53,10 +58,10 @@ publicRoutes.get('/events/past', async (c) => {
       and(
         inArray(events.status, ['published', 'cancelled']),
         sql`${events.recurrenceJson} IS NULL`,
-        lt(events.endAt, before),
+        cursorClause,
       ),
     )
-    .orderBy(desc(events.endAt))
+    .orderBy(desc(events.endAt), desc(events.id))
     .limit(limit + 1);
 
   const hasMore = rows.length > limit;
@@ -73,6 +78,7 @@ publicRoutes.get('/events/past', async (c) => {
     events: items,
     hasMore,
     nextBefore: items.length > 0 ? items[items.length - 1]?.endAt ?? null : null,
+    nextBeforeId: items.length > 0 ? items[items.length - 1]?.id ?? null : null,
   });
 });
 
@@ -276,7 +282,12 @@ publicRoutes.get('/events/:code/calendar.ics', async (c) => {
 
 // Serve public flyers from Workers KV (receipts are strictly blocked here)
 publicRoutes.get('/files/:key{.+}', async (c) => {
-  const key = decodeURIComponent(c.req.param('key'));
+  let key: string;
+  try {
+    key = decodeURIComponent(c.req.param('key'));
+  } catch {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Invalid file key.');
+  }
   if (!key.startsWith('flyer/')) {
     return jsonError(c, 403, 'FORBIDDEN', 'Access denied.');
   }

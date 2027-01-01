@@ -215,6 +215,13 @@ export function useRegisterForm(code?: string) {
           el?.focus();
         }
       }
+      if (
+        err instanceof ApiError &&
+        err.code === 'CONFLICT' &&
+        /idempotency/i.test(err.message)
+      ) {
+        setIdemKey(createIdempotencyKey());
+      }
       setSubmitError(err instanceof Error ? err.message : 'Could not submit registration.');
     } finally {
       setSubmitting(false);

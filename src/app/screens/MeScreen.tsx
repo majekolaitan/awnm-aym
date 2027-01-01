@@ -5,7 +5,7 @@ import { isAnyLeader, isMissionAdmin, roleLabel } from '@shared/permissions';
 import type { NotificationPrefs } from '@shared/types';
 import { useApp } from '../context';
 import { apiRequest } from '../lib/api';
-import { isIosDevice, isStandalonePwa } from '../lib/push';
+import { isIosDevice, isStandalonePwa, subscribeToPush } from '../lib/push';
 import { Button } from '../components/Button';
 import { Checkbox, Field, SelectInput, TextInput } from '../components/Field';
 import { AppHeader } from '../components/Nav';
@@ -84,12 +84,14 @@ export function MeScreen() {
   };
 
   const togglePref = async (key: keyof NotificationPrefs, val: boolean) => {
+    const prev = prefs;
     const next = { ...prefs, [key]: val };
     setPrefs(next);
     try {
       await apiRequest('/api/me', { method: 'PATCH', body: JSON.stringify(next) });
       showToast('Notification settings updated.');
     } catch {
+      setPrefs(prev);
       showToast('Could not save setting.', 'danger');
     }
   };
@@ -310,6 +312,20 @@ export function MeScreen() {
               onChange={(v) => void togglePref('payments', v)}
               label="Payment updates"
             />
+            <Button
+              variant="secondary"
+              compact
+              onClick={() => {
+                void subscribeToPush().then((res) => {
+                  showToast(
+                    res.ok ? 'Push notifications enabled on this device.' : res.message,
+                    res.ok ? 'ok' : 'warn',
+                  );
+                });
+              }}
+            >
+              Enable push on this device
+            </Button>
           </section>
         )}
 

@@ -7,9 +7,11 @@ import {
 } from '../../shared/constants';
 import type { AppDb } from '../db';
 import {
+  appRateLimits,
   auditLog,
   emailQueue,
   events,
+  jobs,
   notifications,
   storedFiles,
   submissions,
@@ -133,4 +135,30 @@ export async function runRetentionSweep(db: AppDb, kv: KVNamespace, nowMs: numbe
         lt(emailQueue.expiresAt, emailQueueCutoff),
       ),
     );
+
+  // 7. Delete unreferenced flyers uploaded >24h ago (abandoned or replaced uploads)
+  const orphanFlyerCutoff = nowMs - MS_PER_DAY;
+  const orphanFlyers = await db
+    .select({ key: storedFiles.key })
+    .from(storedFiles)
+    .where(
+      and(
+        eq(storedFiles.kind, 'flyer'),
+        lt(storedFiles.createdAt, orphanFlyerCutoff),
+        sql`NOT EXISTS (SELECT 1 FROM events e WHERE e.flyer_key = ${storedFiles.key})`,
+      ),
+    )
+    .limit(10);
+
+  for (const f of orphanFlyers) {
+    await deleteStoredFile(kv, db, f.key);
+  }
+
+  // 8. Prune completed jobs older than 30 days
+  const jobsCutoff = nowMs - 30 * MS_PER_DAY;
+  await db.delete(jobs).where(and(isNotNull(jobs.doneAt), lt(jobs.doneAt, jobsCutoff)));
+
+  // 9. Prune stale rate-limit windows older than 2 days
+  const rateLimitCutoff = nowMs - 2 * MS_PER_DAY;
+  await db.delete(appRateLimits).where(lt(appRateLimits.windowStart, rateLimitCutoff));
 }

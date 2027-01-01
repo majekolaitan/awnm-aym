@@ -36,6 +36,7 @@ interface ManagedSubmission {
   churchLabel: string | null;
   status: RegistrationStatus;
   totalDueKobo: number;
+  feeKobo: number;
   senderName: string | null;
   txRef: string | null;
   hasReceipt: boolean;
@@ -188,7 +189,7 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
           Confirm without proof
         </Button>
       )}
-      {s.status === 'confirmed' && (
+      {s.status === 'confirmed' && s.feeKobo > 0 && (
         <Button
           variant="secondary"
           compact

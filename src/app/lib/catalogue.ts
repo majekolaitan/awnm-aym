@@ -81,17 +81,22 @@ export async function loadCatalogueStaleWhileRevalidate(
   }
 }
 
-export async function fetchPastEvents(before?: number): Promise<{
+export async function fetchPastEvents(before?: number, beforeId?: string): Promise<{
   events: PublicEvent[];
   hasMore: boolean;
   nextBefore: number | null;
+  nextBeforeId: string | null;
 }> {
-  const url = before ? `/api/events/past?before=${before}` : '/api/events/past';
+  const qs = new URLSearchParams();
+  if (before !== undefined) qs.set('before', String(before));
+  if (beforeId) qs.set('beforeId', beforeId);
+  const url = qs.toString() ? `/api/events/past?${qs.toString()}` : '/api/events/past';
   const res = await fetch(url);
   if (!res.ok) throw new Error('Could not load past events.');
   return (await res.json()) as {
     events: PublicEvent[];
     hasMore: boolean;
     nextBefore: number | null;
+    nextBeforeId: string | null;
   };
 }

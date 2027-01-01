@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import { INVITATION_VALID_DAYS } from '../../../shared/constants';
@@ -60,7 +60,7 @@ leaderRoutes.get('/leaders', async (c) => {
   const allInv = await db
     .select()
     .from(invitations)
-    .where(sql`${invitations.acceptedAt} IS NULL`);
+    .where(and(isNull(invitations.acceptedAt), gt(invitations.expiresAt, Date.now())));
 
   return c.json({
     manageableUnits: allUnits.filter((u) => manageableUnitIds.has(u.id) && u.active),
@@ -111,6 +111,10 @@ leaderRoutes.post('/leaders', async (c) => {
   const unitMap = buildUnitMap(allUnits);
   const targetUnit = unitMap.get(parsed.output.unitId);
   if (!targetUnit) return jsonError(c, 404, 'NOT_FOUND', 'Unit not found.');
+
+  if (!targetUnit.active) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Cannot assign a leader to an inactive unit.');
+  }
 
   if (
     !canAssignRole(user.assignments, user.isSuperAdmin, parsed.output.role, targetUnit, unitMap)
@@ -332,5 +336,15 @@ leaderRoutes.delete('/invitations/:id', async (c) => {
   }
 
   await db.delete(invitations).where(eq(invitations.id, inv.id));
+
+  await writeAudit(db, {
+    actorUserId: user.id,
+    actorLabel: user.email,
+    action: 'invitation_revoked',
+    targetType: 'invitation',
+    targetId: inv.id,
+    details: `Revoked ${inv.role} invite for ${inv.email} on ${targetUnit.name}`,
+  });
+
   return c.json({ ok: true });
 });

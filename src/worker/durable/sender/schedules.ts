@@ -34,10 +34,13 @@ export async function expireOverdueHolds(db: AppDb, now: number): Promise<void> 
     .limit(BATCH_SIZE);
 
   for (const sub of expired) {
-    await db
+    const updated = await db
       .update(submissions)
       .set({ status: 'expired', updatedAt: now })
-      .where(and(eq(submissions.id, sub.id), eq(submissions.status, 'pending_payment')));
+      .where(and(eq(submissions.id, sub.id), eq(submissions.status, 'pending_payment')))
+      .returning({ id: submissions.id })
+      .get();
+    if (!updated) continue;
 
     if (sub.userId) {
       await createNotification(db, {
@@ -87,10 +90,19 @@ export async function sendHoldExpiryWarnings(db: AppDb, now: number): Promise<vo
     .limit(BATCH_SIZE);
 
   for (const row of due) {
-    await db
+    const updated = await db
       .update(submissions)
       .set({ holdRemindedAt: now, updatedAt: now })
-      .where(eq(submissions.id, row.id));
+      .where(
+        and(
+          eq(submissions.id, row.id),
+          eq(submissions.status, 'pending_payment'),
+          isNull(submissions.holdRemindedAt),
+        ),
+      )
+      .returning({ id: submissions.id })
+      .get();
+    if (!updated) continue;
 
     if (row.userId && row.holdExpiresAt) {
       await createNotification(db, {

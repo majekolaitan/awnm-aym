@@ -166,6 +166,7 @@ export default function RegisterScreen({ code }: { code?: string }) {
                 id="group-consent"
                 checked={reg.groupConsent}
                 onChange={reg.setGroupConsent}
+                error={reg.fieldErrors['groupConsent']}
                 label={CONSENT_TEXT_GROUP}
               />
             )}
@@ -174,6 +175,7 @@ export default function RegisterScreen({ code }: { code?: string }) {
               id="privacy-consent"
               checked={reg.privacyConsent}
               onChange={reg.setPrivacyConsent}
+              error={reg.fieldErrors['privacyConsent']}
               label={
                 <span>
                   {CONSENT_TEXT_ADULT}{' '}

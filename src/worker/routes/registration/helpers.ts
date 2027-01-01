@@ -127,6 +127,7 @@ export function normalizeAttendees(
   now: number,
 ): { ok: true; attendees: NormalizedAttendee[] } | { ok: false; message: string } {
   const result: NormalizedAttendee[] = [];
+  const seenNames = new Set<string>();
 
   for (let i = 0; i < input.attendees.length; i++) {
     const a = input.attendees[i]!;
@@ -165,11 +166,17 @@ export function normalizeAttendees(
       gConsentedAt = now;
     }
 
+    const normName = normalizeName(a.name);
+    if (seenNames.has(normName)) {
+      return { ok: false, message: `${a.name.trim()} is listed more than once in this group.` };
+    }
+    seenNames.add(normName);
+
     result.push({
       id: randomId('att'),
       number: makeRegistrationNumber(eventYear),
       name: a.name.trim(),
-      normalisedName: normalizeName(a.name),
+      normalisedName: normName,
       gender: a.gender,
       ageGroup: a.ageGroup,
       under18,
@@ -205,6 +212,7 @@ export async function findDuplicateRegistration(
         sql`(
           (${contactEmail ?? ''} != '' AND ${submissions.email} = ${contactEmail ?? ''})
           OR (${contactPhone ?? ''} != '' AND (${submissions.phone} = ${contactPhone ?? ''} OR ${attendees.phone} = ${contactPhone ?? ''}))
+          OR (${att.phone ?? ''} != '' AND ${attendees.phone} = ${att.phone ?? ''})
           OR (${att.guardianPhone ?? ''} != '' AND ${attendees.guardianPhone} = ${att.guardianPhone ?? ''})
         )`,
       ),

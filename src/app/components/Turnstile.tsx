@@ -38,7 +38,11 @@ function loadTurnstileScript(): Promise<void> {
     script.async = true;
     script.defer = true;
     script.onload = () => resolve();
-    script.onerror = () => reject(new Error('Could not load bot check.'));
+    script.onerror = () => {
+      scriptPromise = null;
+      script.remove();
+      reject(new Error('Could not load bot check.'));
+    };
     document.head.appendChild(script);
   });
   return scriptPromise;

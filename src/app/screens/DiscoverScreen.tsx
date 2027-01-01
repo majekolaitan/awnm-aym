@@ -44,6 +44,7 @@ export function DiscoverScreen() {
   const [sheet, setSheet] = useState<FilterSheetType>(null);
   const [olderPast, setOlderPast] = useState<PublicEvent[]>([]);
   const [pastCursor, setPastCursor] = useState<number | null>(null);
+  const [pastCursorId, setPastCursorId] = useState<string | null>(null);
   const [pastHasMore, setPastHasMore] = useState(true);
   const [loadingPast, setLoadingPast] = useState(false);
   const [pastError, setPastError] = useState<string | null>(null);
@@ -83,9 +84,11 @@ export function DiscoverScreen() {
     setLoadingPast(true);
     setPastError(null);
     try {
-      const res = await fetchPastEvents(pastCursor ?? undefined);
+      const initialBefore = Date.now() - (catalogue?.pastWindowDays ?? 90) * 86400000;
+      const res = await fetchPastEvents(pastCursor ?? initialBefore, pastCursorId ?? undefined);
       setOlderPast((prev) => [...prev, ...res.events]);
       setPastCursor(res.nextBefore);
+      setPastCursorId(res.nextBeforeId);
       setPastHasMore(res.hasMore);
     } catch (err) {
       setPastError(err instanceof Error ? err.message : 'Could not load older past events.');

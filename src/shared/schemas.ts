@@ -44,17 +44,28 @@ export const bankAccountSchema = v.object({
   ),
 });
 
-export const recurrenceRuleSchema = v.object({
-  freq: v.picklist(['daily', 'weekly', 'monthly_date', 'monthly_nth']),
-  interval: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(30)),
-  weekdays: v.optional(v.array(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(6)))),
-  dayOfMonth: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(31))),
-  nth: v.optional(v.picklist([1, 2, 3, 4, -1])),
-  weekday: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(6))),
-  endMode: v.picklist(['never', 'until_date', 'count']),
-  untilDate: v.optional(v.pipe(v.string(), v.regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD date.'))),
-  count: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(MAX_SERIES_COUNT))),
-});
+export const recurrenceRuleSchema = v.pipe(
+  v.object({
+    freq: v.picklist(['daily', 'weekly', 'monthly_date', 'monthly_nth']),
+    interval: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(30)),
+    weekdays: v.optional(v.array(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(6)))),
+    dayOfMonth: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(31))),
+    nth: v.optional(v.picklist([1, 2, 3, 4, -1])),
+    weekday: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(6))),
+    endMode: v.picklist(['never', 'until_date', 'count']),
+    untilDate: v.optional(v.pipe(v.string(), v.regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD date.'))),
+    count: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(MAX_SERIES_COUNT))),
+  }),
+  v.check(
+    (rule) =>
+      rule.freq === 'daily'
+        ? rule.interval <= 30
+        : rule.freq === 'weekly'
+          ? rule.interval <= 4
+          : rule.interval <= 12,
+    'Interval exceeds the maximum for this repeat pattern.',
+  ),
+);
 
 export const flyerKeySchema = v.pipe(
   v.string(),

@@ -122,6 +122,14 @@ async function applySubmissionAction(
     }
 
     case 'confirm_without_proof': {
+      if (ev.status !== 'published') {
+        return {
+          ok: false,
+          status: 409,
+          code: 'CONFLICT',
+          message: 'This action is only available while the event is published.',
+        };
+      }
       if (!note) {
         return {
           ok: false,
@@ -173,6 +181,14 @@ async function applySubmissionAction(
     }
 
     case 'reject': {
+      if (ev.status !== 'published') {
+        return {
+          ok: false,
+          status: 409,
+          code: 'CONFLICT',
+          message: 'This action is only available while the event is published.',
+        };
+      }
       if (!note) {
         return {
           ok: false,
@@ -227,7 +243,23 @@ async function applySubmissionAction(
           message: 'Only confirmed registrations can be undone.',
         };
       }
-      const prev = sub.previousStatus || (sub.feeKobo > 0 ? 'proof_submitted' : 'confirmed');
+      if (sub.feeKobo === 0) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'CONFLICT',
+          message: 'Free registrations cannot be undone. Cancel instead.',
+        };
+      }
+      const prev = sub.previousStatus || 'proof_submitted';
+      if (prev === sub.status) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'CONFLICT',
+          message: 'No earlier status to restore.',
+        };
+      }
       const res = await rawDb
         .prepare(
           `UPDATE submissions
@@ -263,6 +295,14 @@ async function applySubmissionAction(
     }
 
     case 'reinstate': {
+      if (ev.status !== 'published') {
+        return {
+          ok: false,
+          status: 409,
+          code: 'CONFLICT',
+          message: 'This action is only available while the event is published.',
+        };
+      }
       const canReinstate =
         ALLOWED_TRANSITIONS.reinstate.includes(sub.status as RegistrationStatus) || holdExpired;
       if (!canReinstate) {

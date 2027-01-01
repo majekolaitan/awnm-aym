@@ -302,6 +302,16 @@ profileRoutes.delete('/me', requireAuth, async (c) => {
           userId: null,
           email: null,
           phone: null,
+          senderName: sql<string | null>`CASE
+            WHEN ${submissions.refundToArrange} = 1 OR (${submissions.status} IN ('confirmed', 'proof_submitted') AND ${submissions.feeKobo} > 0)
+            THEN ${submissions.senderName}
+            ELSE NULL
+          END`,
+          txRef: sql<string | null>`CASE
+            WHEN ${submissions.refundToArrange} = 1 OR (${submissions.status} IN ('confirmed', 'proof_submitted') AND ${submissions.feeKobo} > 0)
+            THEN ${submissions.txRef}
+            ELSE NULL
+          END`,
           refundToArrange: sql<boolean>`CASE
             WHEN ${submissions.refundToArrange} = 1 OR (${submissions.status} IN ('confirmed', 'proof_submitted') AND ${submissions.feeKobo} > 0)
             THEN 1

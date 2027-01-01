@@ -1,7 +1,7 @@
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from '@better-auth/drizzle-adapter';
 import { emailOTP } from 'better-auth/plugins';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { getDb } from '../db';
 import * as schema from '../db/schema';
 import type { Env } from '../env';
@@ -95,7 +95,7 @@ export function createAuth(env: Env, origin: string) {
               await db
                 .update(schema.submissions)
                 .set({ userId: newUser.id, updatedAt: now })
-                .where(eq(schema.submissions.email, normEmail));
+                .where(and(eq(schema.submissions.email, normEmail), isNull(schema.submissions.userId)));
 
               // Apply pending leader invitations for this email
               const pendingInvites = await db

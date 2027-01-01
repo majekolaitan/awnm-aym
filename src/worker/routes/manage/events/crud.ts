@@ -154,7 +154,7 @@ eventCrudRoutes.post('/events', async (c) => {
           eventId,
           title: input.title,
           startAt: input.startAt,
-          venue: input.venue,
+          venue: input.onlineOnly ? 'Online' : input.venue,
           slug,
           code,
         });

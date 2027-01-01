@@ -1,5 +1,6 @@
 import { useState } from 'preact/hooks';
 import { UNIT_LEVEL_LABELS } from '@shared/constants';
+import { EXPECTED_PARENT_LEVEL } from '@shared/permissions';
 import type { UnitAdminView, UnitLevel } from '@shared/types';
 import { useApp } from '../../../context';
 import { apiRequest } from '../../../lib/api';
@@ -120,12 +121,16 @@ export function UnitsTab({ units, onChanged }: Props) {
     }
   };
 
-  const parentOptions = units.filter((u) => {
-    if (unitLevel === 'zone') return u.level === 'mission';
-    if (unitLevel === 'district') return u.level === 'zone';
-    if (unitLevel === 'church') return u.level === 'district';
-    return u.id !== editUnit?.id;
-  });
+  const expectedParent = EXPECTED_PARENT_LEVEL[unitLevel];
+  const parentOptions =
+    expectedParent === null
+      ? []
+      : units.filter(
+          (u) =>
+            u.level === expectedParent &&
+            u.id !== editUnit?.id &&
+            (u.active || u.id === editUnit?.parentId),
+        );
 
   return (
     <div class="stack-4">

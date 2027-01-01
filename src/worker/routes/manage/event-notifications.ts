@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, gte, or, sql } from 'drizzle-orm';
 import { findClashes } from '../../../shared/clashes';
 import { EMAIL_DROP_AFTER_MS } from '../../../shared/constants';
 import { formatDateTime } from '../../../shared/format';
@@ -24,7 +24,16 @@ export async function notifyOverlapLeaders(
   candidateEv: ReturnType<typeof mapPublicEvent>,
   candidateOccurrenceOnly?: ReturnType<typeof expand>[number],
 ) {
-  const existingRows = await db.select().from(events).where(eq(events.status, 'published'));
+  const now = Date.now();
+  const existingRows = await db
+    .select()
+    .from(events)
+    .where(
+      and(
+        eq(events.status, 'published'),
+        or(gte(events.endAt, now), sql`${events.recurrenceJson} IS NOT NULL`),
+      ),
+    );
   const rel = await loadEventsWithFamiliesAndExceptions(db, existingRows);
   const existingPub = existingRows
     .map((r) => {
@@ -41,7 +50,6 @@ export async function notifyOverlapLeaders(
     fromMs: Date.now(),
   });
 
-  const now = Date.now();
   const seenUnits = new Set<string>();
   const notifItems: Array<{
     id: string;

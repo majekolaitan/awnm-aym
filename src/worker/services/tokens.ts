@@ -12,14 +12,26 @@ export interface SignedTokenPayload {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+const hmacKeyCache = new Map<string, Promise<CryptoKey>>();
+
 async function importHmacKey(secret: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign', 'verify'],
-  );
+  const existing = hmacKeyCache.get(secret);
+  if (existing) return existing;
+
+  const pending = crypto.subtle
+    .importKey(
+      'raw',
+      encoder.encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign', 'verify'],
+    )
+    .catch((err) => {
+      hmacKeyCache.delete(secret);
+      throw err;
+    });
+  hmacKeyCache.set(secret, pending);
+  return pending;
 }
 
 export async function signToken(

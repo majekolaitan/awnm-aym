@@ -168,6 +168,7 @@ registrationViewRoutes.get('/events/:id/registrations.csv', async (c) => {
       status: submissions.status,
       cancelledAt: attendees.cancelledAt,
       feeKobo: submissions.feeKobo,
+      holdExpiresAt: submissions.holdExpiresAt,
     })
     .from(attendees)
     .innerJoin(submissions, eq(attendees.submissionId, submissions.id))
@@ -186,6 +187,7 @@ registrationViewRoutes.get('/events/:id/registrations.csv', async (c) => {
     details: `Exported ${rows.length} rows for ${ev.title}`,
   });
 
+  const now = Date.now();
   const csv = buildCsv(
     ['Name', 'Gender', 'Age Group', 'Phone', 'Church', 'Number', 'Status', 'Amount'],
     rows.map((r) => [
@@ -195,7 +197,11 @@ registrationViewRoutes.get('/events/:id/registrations.csv', async (c) => {
       formatPhoneForCsv(r.phone || r.subPhone),
       r.church || '',
       r.number,
-      r.cancelledAt ? 'cancelled' : r.status,
+      r.cancelledAt
+        ? 'cancelled'
+        : r.status === 'pending_payment' && r.holdExpiresAt && r.holdExpiresAt <= now
+          ? 'expired'
+          : r.status,
       formatNaira(r.feeKobo),
     ]),
   );
