@@ -1,13 +1,13 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { DEFAULT_HOLD_HOURS } from '../../../../shared/constants';
 import { canManageUnitRegistrations } from '../../../../shared/permissions';
 import type { RegistrationStatus } from '../../../../shared/types';
 import { jsonError, type AppEnv } from '../../../auth/middleware';
-import { attendees, submissions, type events } from '../../../db/schema';
+import { attendees, exceptions, submissions, type events } from '../../../db/schema';
 import { writeAudit } from '../../../services/audit';
 import { enqueueEmail, renderEmailHtml } from '../../../services/email';
 import { createNotification, enqueueJob, wakeSender } from '../../../services/notify';
+import { resolveOccurrenceSnapshot } from '../../../services/events';
 import { hasActiveLeader, loadEventWithUnit, type AppDb } from '../shared';
 
 export const registrationActionRoutes = new Hono<AppEnv>();
@@ -62,8 +62,19 @@ async function applySubmissionAction(
   },
 ): Promise<ActionResult> {
   const { sub, ev, action, note, attendeeId, now } = params;
-  const holdMs = (ev.regHoldHours ?? DEFAULT_HOLD_HOURS) * 60 * 60 * 1000;
-  const newHold = Math.min(ev.startAt, now + holdMs);
+  let newHold: number | null = null;
+  if (
+    ev.regHoldHours &&
+    (action === 'reject' || action === 'undo' || action === 'reinstate')
+  ) {
+    const exc = await db
+      .select()
+      .from(exceptions)
+      .where(and(eq(exceptions.eventId, ev.id), eq(exceptions.occurrenceKey, sub.occurrenceKey)))
+      .get();
+    const resolved = resolveOccurrenceSnapshot(ev, exc, sub.occurrenceKey);
+    newHold = Math.min(resolved.startAt, now + ev.regHoldHours * 60 * 60 * 1000);
+  }
   const holdExpired = isHoldExpired(sub, now);
 
   switch (action) {
@@ -182,7 +193,7 @@ async function applySubmissionAction(
                updated_at = ?
            WHERE id = ? AND status = 'proof_submitted'`,
         )
-        .bind(sub.status, ev.regHoldHours ? newHold : null, note, now, sub.id)
+        .bind(sub.status, newHold, note, now, sub.id)
         .run();
       if (!res.meta.changes) {
         return {
@@ -221,7 +232,7 @@ async function applySubmissionAction(
         )
         .bind(
           prev,
-          prev === 'pending_payment' && ev.regHoldHours ? newHold : null,
+          prev === 'pending_payment' ? newHold : null,
           note || 'Confirmation undone by organiser',
           now,
           sub.id,
@@ -314,7 +325,7 @@ async function applySubmissionAction(
              )`,
         )
         .bind(
-          ev.regHoldHours ? newHold : null,
+          newHold,
           note || 'Reinstated by organiser',
           now,
           sub.id,
