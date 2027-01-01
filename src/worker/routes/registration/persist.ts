@@ -16,6 +16,7 @@ export async function insertSubmissionWithCapacity(
     occKey: string;
     userId: string | null;
     idempotencyKey: string;
+    requestHash: string;
     isGroup: boolean;
     email: string | null;
     phone: string | null;
@@ -38,6 +39,7 @@ export async function insertSubmissionWithCapacity(
     occKey,
     userId,
     idempotencyKey,
+    requestHash,
     isGroup,
     email,
     phone,
@@ -86,11 +88,11 @@ export async function insertSubmissionWithCapacity(
     const insertSubmissionStmt = rawDb
       .prepare(
         `INSERT INTO submissions (
-           id, event_id, occurrence_key, user_id, idempotency_key, payment_ref,
+           id, event_id, occurrence_key, user_id, idempotency_key, request_hash, payment_ref,
            is_group, email, phone, church_label, status, fee_kobo, total_due_kobo,
            hold_expires_at, consent_version, consented_at, group_consent_at, created_at, updated_at
          )
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          WHERE (? IS NULL OR (
            SELECT COUNT(*) FROM attendees a
            JOIN submissions s ON s.id = a.submission_id
@@ -109,6 +111,7 @@ export async function insertSubmissionWithCapacity(
         occKey,
         userId,
         idempotencyKey,
+        requestHash,
         paymentRef,
         isGroup ? 1 : 0,
         email,

@@ -5,7 +5,7 @@ import { expand } from '../../../shared/recurrence';
 import type { registrationSubmitSchema } from '../../../shared/schemas';
 import type { AppEnv } from '../../auth/middleware';
 import { attendees, events, eventFamilies, submissions } from '../../db/schema';
-import { makeRegistrationNumber, randomId } from '../../services/crypto';
+import { base64UrlEncode, makeRegistrationNumber, randomId } from '../../services/crypto';
 import { loadEventsWithFamiliesAndExceptions, mapPublicEvent } from '../../services/events';
 import { signToken, tokenExpirySeconds } from '../../services/tokens';
 
@@ -123,6 +123,46 @@ export async function resolveTargetSegment(
   }
 
   return { ok: false, message: 'Event date not found.' };
+}
+
+export async function computeRegistrationRequestHash(params: {
+  code: string;
+  occurrenceKey: string;
+  mode: RegistrationInput['mode'];
+  userId: string | null;
+  email: string | null;
+  phone: string | null;
+  churchLabel: string | null;
+  privacyConsent: boolean;
+  groupConsent: boolean;
+  attendees: ReadonlyArray<RegistrationInput['attendees'][number]>;
+}): Promise<string> {
+  const canonical = JSON.stringify({
+    code: params.code.toUpperCase(),
+    occurrenceKey: params.occurrenceKey,
+    mode: params.mode,
+    userId: params.userId,
+    email: params.email,
+    phone: params.phone,
+    churchLabel: params.churchLabel,
+    privacyConsent: params.privacyConsent,
+    groupConsent: params.groupConsent,
+    attendees: params.attendees.map((a) => ({
+      name: normalizeName(a.name),
+      gender: a.gender,
+      ageGroup: a.ageGroup,
+      under18: a.under18,
+      phone: a.phone?.trim() ? (normalizeNigerianPhone(a.phone) ?? a.phone.trim()) : null,
+      guardianName: a.guardianName?.trim() || null,
+      guardianPhone: a.guardianPhone?.trim()
+        ? (normalizeNigerianPhone(a.guardianPhone) ?? a.guardianPhone.trim())
+        : null,
+      guardianConsent: Boolean(a.guardianConsent),
+    })),
+  });
+
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
+  return base64UrlEncode(new Uint8Array(digest));
 }
 
 export function normalizeAttendees(

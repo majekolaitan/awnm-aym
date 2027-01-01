@@ -5,12 +5,14 @@ import { extractEventCodeFromParam, normalizeNigerianPhone } from '../../shared/
 import { isAnyLeader } from '../../shared/permissions';
 import { registrationSubmitSchema } from '../../shared/schemas';
 import { checkRateLimit, jsonError, type AppEnv } from '../auth/middleware';
-import { attendees, events, profiles, submissions } from '../db/schema';
+import { attendees, profiles, submissions } from '../db/schema';
+import { timingSafeEqual } from '../services/crypto';
 import { getAvailability } from '../services/events';
 import { wakeSender } from '../services/notify';
 import { verifyTurnstile } from '../services/turnstile';
 import {
   buildRegistrationResponse,
+  computeRegistrationRequestHash,
   findDuplicateRegistration,
   normalizeAttendees,
   resolveTargetSegment,
@@ -51,35 +53,6 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
   }
   const input = parsed.output;
 
-  // Idempotency replay check before rate limits or capacity checks
-  const existingSub = await db
-    .select()
-    .from(submissions)
-    .where(eq(submissions.idempotencyKey, idempotencyKey))
-    .get();
-  if (existingSub) {
-    const existingAttendees = await db
-      .select()
-      .from(attendees)
-      .where(eq(attendees.submissionId, existingSub.id));
-    const evRow = await db.select().from(events).where(eq(events.id, existingSub.eventId)).get();
-    return c.json(
-      await buildRegistrationResponse({
-        replayed: true,
-        submissionId: existingSub.id,
-        paymentRef: existingSub.paymentRef,
-        status: existingSub.status,
-        feeKobo: existingSub.feeKobo,
-        totalDueKobo: existingSub.totalDueKobo,
-        holdExpiresAt: existingSub.holdExpiresAt,
-        occEnd: evRow?.endAt ?? Date.now(),
-        evRow: evRow ?? null,
-        attendeesList: existingAttendees,
-        tokenSecret: c.env.TOKEN_SECRET,
-      }),
-    );
-  }
-
   // Resolve event family and target segment
   const resolved = await resolveTargetSegment(db, code, input.occurrenceKey);
   if (!resolved.ok) {
@@ -87,7 +60,7 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
   }
   const { evRow, evPub, occKey, occStart, occEnd, occTitle } = resolved;
 
-  // Eligibility checks (D7, D8)
+  // Eligibility and mode checks (D7, D8)
   if (evPub.registration.eligibility === 'members' && !user) {
     return jsonError(c, 401, 'UNAUTHORIZED', 'Sign in as a member to register for this event.');
   }
@@ -96,6 +69,14 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
     (!user || !isAnyLeader(user.assignments, user.isSuperAdmin))
   ) {
     return jsonError(c, 403, 'FORBIDDEN', 'Only active leaders may register for this event.');
+  }
+  if (input.mode === 'self' && !user) {
+    return jsonError(
+      c,
+      401,
+      'UNAUTHORIZED',
+      'Sign in to register as yourself, or register as a guest.',
+    );
   }
   if (input.mode === 'group') {
     if (!user) return jsonError(c, 401, 'UNAUTHORIZED', 'Sign in to register a group.');
@@ -114,7 +95,89 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
       return jsonError(c, 400, 'VALIDATION_ERROR', 'Confirm you have permission from everyone listed.');
     }
   } else if (input.attendees.length !== 1) {
-    return jsonError(c, 400, 'VALIDATION_ERROR', 'A guest registers one person at a time.');
+    return jsonError(
+      c,
+      400,
+      'VALIDATION_ERROR',
+      'Register one person at a time, or choose group registration.',
+    );
+  }
+
+  // Normalize submitted contact fields before hashing and replay verification
+  let requestPhone: string | null = null;
+  if (input.phone && input.phone.trim()) {
+    requestPhone = normalizeNigerianPhone(input.phone);
+    if (!requestPhone) {
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Enter a valid Nigerian phone number.', {
+        phone: 'Enter a valid phone number.',
+      });
+    }
+  }
+  const submissionEmail = user
+    ? user.email
+    : input.email
+      ? input.email.trim().toLowerCase()
+      : null;
+
+  if (input.mode === 'guest' && !requestPhone && !submissionEmail) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Provide at least a phone number or an email address.', {
+      phone: 'Phone or email is required.',
+    });
+  }
+
+  const requestHash = await computeRegistrationRequestHash({
+    code,
+    occurrenceKey: occKey,
+    mode: input.mode,
+    userId: user?.id ?? null,
+    email: submissionEmail,
+    phone: requestPhone,
+    churchLabel: input.churchLabel?.trim() || null,
+    privacyConsent: input.privacyConsent,
+    groupConsent: Boolean(input.groupConsent),
+    attendees: input.attendees,
+  });
+
+  // Idempotency replay check before rate limits, Turnstile, or capacity checks.
+  // Bound to event, occurrence, caller identity, and canonical request hash.
+  const existingSub = await db
+    .select()
+    .from(submissions)
+    .where(eq(submissions.idempotencyKey, idempotencyKey))
+    .get();
+  if (existingSub) {
+    const sameEvent = existingSub.eventId === evRow.id && existingSub.occurrenceKey === occKey;
+    const sameCaller = existingSub.userId === (user?.id ?? null);
+    const sameRequest =
+      existingSub.requestHash !== null && timingSafeEqual(existingSub.requestHash, requestHash);
+    if (!sameEvent || !sameCaller || !sameRequest) {
+      return jsonError(
+        c,
+        409,
+        'CONFLICT',
+        'This idempotency key was already used for a different registration request.',
+      );
+    }
+
+    const existingAttendees = await db
+      .select()
+      .from(attendees)
+      .where(eq(attendees.submissionId, existingSub.id));
+    return c.json(
+      await buildRegistrationResponse({
+        replayed: true,
+        submissionId: existingSub.id,
+        paymentRef: existingSub.paymentRef,
+        status: existingSub.status,
+        feeKobo: existingSub.feeKobo,
+        totalDueKobo: existingSub.totalDueKobo,
+        holdExpiresAt: existingSub.holdExpiresAt,
+        occEnd,
+        evRow,
+        attendeesList: existingAttendees,
+        tokenSecret: c.env.TOKEN_SECRET,
+      }),
+    );
   }
 
   // Rate limit signed-in users; Turnstile + IP rate limit for guests
@@ -144,33 +207,13 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
     }
   }
 
-  // Validate contacts, phones, and member profile completeness
-  let contactPhone: string | null = null;
-  if (input.phone && input.phone.trim()) {
-    contactPhone = normalizeNigerianPhone(input.phone);
-    if (!contactPhone) {
-      return jsonError(c, 400, 'VALIDATION_ERROR', 'Enter a valid Nigerian phone number.', {
-        phone: 'Enter a valid phone number.',
-      });
-    }
-  }
-  const submissionEmail = user
-    ? user.email
-    : input.email
-      ? input.email.trim().toLowerCase()
-      : null;
   const recipientEmail = user
     ? user.emailVerified
       ? user.email
       : null
     : submissionEmail;
 
-  if (input.mode === 'guest' && !contactPhone && !submissionEmail) {
-    return jsonError(c, 400, 'VALIDATION_ERROR', 'Provide at least a phone number or an email address.', {
-      phone: 'Phone or email is required.',
-    });
-  }
-
+  let contactPhone = requestPhone;
   if (input.mode === 'self' && user) {
     const prof = await db.select().from(profiles).where(eq(profiles.userId, user.id)).get();
     if (!prof || !prof.adultConfirmed || !prof.districtId) {
@@ -239,10 +282,11 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
     occKey,
     userId: user?.id ?? null,
     idempotencyKey,
+    requestHash,
     isGroup: input.mode === 'group',
     email: submissionEmail,
     phone: contactPhone,
-    churchLabel: input.churchLabel ?? null,
+    churchLabel: input.churchLabel?.trim() || null,
     status,
     feeKobo,
     totalDueKobo,

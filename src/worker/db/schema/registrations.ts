@@ -11,6 +11,7 @@ export const submissions = sqliteTable(
     occurrenceKey: text('occurrence_key').notNull(),
     userId: text('user_id'),
     idempotencyKey: text('idempotency_key').notNull().unique(),
+    requestHash: text('request_hash'),
     paymentRef: text('payment_ref').notNull().unique(),
     isGroup: integer('is_group', { mode: 'boolean' }).notNull().default(false),
     email: text('email'),
