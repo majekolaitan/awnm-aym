@@ -42,6 +42,7 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
     catalogue,
     units,
     categories,
+    profile,
     followedFamilyIds,
     toggleFollow,
     showToast,
@@ -148,15 +149,31 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
     if (!event) return;
     setRemindBusy(true);
     try {
-      if (!isFollowing) {
-        if (needsIosHomeScreenForPush()) {
-          showToast('On iPhone/iPad: Share, then Add to Home Screen for push reminders.', 'info');
-        } else {
-          await subscribeToPush();
-        }
+      const iosInstallRequired = !isFollowing && needsIosHomeScreenForPush();
+      let pushResult: Awaited<ReturnType<typeof subscribeToPush>> | null = null;
+
+      if (!isFollowing && !iosInstallRequired) {
+        pushResult = await subscribeToPush();
       }
+
       const nowFollowing = await toggleFollow(event.familyId);
-      showToast(nowFollowing ? 'Reminders turned on.' : 'Reminders turned off.');
+      if (!nowFollowing) {
+        showToast('Reminders turned off.');
+      } else if (iosInstallRequired) {
+        showToast(
+          profile
+            ? 'Saved for in-app alerts. On iPhone or iPad, tap Share then Add to Home Screen for push reminders.'
+            : 'On iPhone or iPad, tap Share then Add to Home Screen to turn on push reminders.',
+          'info',
+        );
+      } else if (pushResult && !pushResult.ok) {
+        showToast(
+          profile ? `Saved for in-app alerts. ${pushResult.message}` : pushResult.message,
+          'warn',
+        );
+      } else {
+        showToast('Reminders turned on.');
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not update reminder.', 'danger');
     } finally {

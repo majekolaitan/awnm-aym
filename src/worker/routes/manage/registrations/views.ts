@@ -3,8 +3,9 @@ import { Hono } from 'hono';
 import { buildCsv, formatNaira, formatPhoneForCsv, slugify } from '../../../../shared/format';
 import { canManageUnitEvents, canManageUnitRegistrations } from '../../../../shared/permissions';
 import { jsonError, type AppEnv } from '../../../auth/middleware';
-import { attendees, submissions } from '../../../db/schema';
+import { attendees, exceptions, submissions } from '../../../db/schema';
 import { writeAudit } from '../../../services/audit';
+import { resolveOccurrenceSnapshot } from '../../../services/events';
 import { signToken, tokenExpirySeconds } from '../../../services/tokens';
 import { hasActiveLeader, loadEventWithUnit } from '../shared';
 
@@ -57,8 +58,13 @@ registrationViewRoutes.get('/events/:id/registrations', async (c) => {
     }
   }
 
+  const excRows =
+    subRows.length > 0
+      ? await db.select().from(exceptions).where(eq(exceptions.eventId, eventId))
+      : [];
+  const excMap = new Map(excRows.map((e) => [e.occurrenceKey, e]));
+
   const now = Date.now();
-  const exp = tokenExpirySeconds(ev.endAt);
 
   const visibleSubs = subRows
     .map((s) => ({
@@ -77,6 +83,8 @@ registrationViewRoutes.get('/events/:id/registrations', async (c) => {
   const items = await Promise.all(
     visibleSubs.map(async ({ s, eff }) => {
       const atts = attMap.get(s.id) ?? [];
+      const resolved = resolveOccurrenceSnapshot(ev, excMap.get(s.occurrenceKey), s.occurrenceKey);
+      const exp = tokenExpirySeconds(resolved.endAt);
       return {
         id: s.id,
         eventId: s.eventId,

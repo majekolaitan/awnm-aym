@@ -104,16 +104,25 @@ export function createAuth(env: Env, origin: string) {
                 .where(eq(schema.invitations.email, normEmail));
               for (const inv of pendingInvites) {
                 if (inv.acceptedAt || inv.expiresAt < now) continue;
-                await db.insert(schema.assignments).values({
-                  id: randomId('asg'),
-                  unitId: inv.unitId,
-                  userId: newUser.id,
-                  role: inv.role,
-                  title: inv.title,
-                  createdBy: inv.createdBy,
-                  createdAt: now,
-                  updatedAt: now,
-                });
+                await db
+                  .insert(schema.assignments)
+                  .values({
+                    id: randomId('asg'),
+                    unitId: inv.unitId,
+                    userId: newUser.id,
+                    role: inv.role,
+                    title: inv.title,
+                    createdBy: inv.createdBy,
+                    createdAt: now,
+                    updatedAt: now,
+                  })
+                  .onConflictDoNothing({
+                    target: [
+                      schema.assignments.unitId,
+                      schema.assignments.userId,
+                      schema.assignments.role,
+                    ],
+                  });
                 await db
                   .update(schema.invitations)
                   .set({ acceptedAt: now, updatedAt: now })

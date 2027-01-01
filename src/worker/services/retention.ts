@@ -103,12 +103,21 @@ export async function runRetentionSweep(db: AppDb, kv: KVNamespace, nowMs: numbe
     .limit(10);
 
   for (const ev of oldFlyerEvents) {
-    if (ev.flyerKey) {
+    if (!ev.flyerKey) continue;
+    await db
+      .update(events)
+      .set({ flyerKey: null, updatedAt: nowMs })
+      .where(and(eq(events.id, ev.id), eq(events.flyerKey, ev.flyerKey)));
+
+    const stillUsed = await db
+      .select({ id: events.id })
+      .from(events)
+      .where(eq(events.flyerKey, ev.flyerKey))
+      .limit(1)
+      .get();
+
+    if (!stillUsed) {
       await deleteStoredFile(kv, db, ev.flyerKey);
-      await db
-        .update(events)
-        .set({ flyerKey: null, updatedAt: nowMs })
-        .where(eq(events.id, ev.id));
     }
   }
 

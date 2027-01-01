@@ -1,4 +1,4 @@
-import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import { user } from './auth';
 
 // Organisation hierarchy
@@ -62,6 +62,7 @@ export const assignments = sqliteTable(
   (table) => [
     index('idx_assignments_user').on(table.userId),
     index('idx_assignments_unit').on(table.unitId),
+    uniqueIndex('idx_assignments_unique').on(table.unitId, table.userId, table.role),
   ],
 );
 

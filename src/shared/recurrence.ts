@@ -195,15 +195,25 @@ export function expand(
         ? rule.untilDate ?? null
         : null;
 
-  const maxCount = rule.endMode === 'count' && rule.count ? Math.min(rule.count, MAX_SERIES_COUNT) : MAX_SERIES_COUNT;
+  const hasCountLimit = rule.endMode === 'count' && Boolean(rule.count);
+  const maxCount = hasCountLimit ? Math.min(rule.count!, MAX_SERIES_COUNT) : Infinity;
   const results: EventOccurrence[] = [];
   const emittedKeys = new Set<string>();
 
   const startY = startLocal.getFullYear();
   const startM = startLocal.getMonth() + 1;
   const startD = startLocal.getDate();
+  const startOrigMs = lagosLocalToUtcMs(startY, startM, startD, startHour, startMin);
   const startUtcDate = Date.UTC(startY, startM - 1, startD);
   const startWeekSunday = sundayOfWeekUtc(startY, startM, startD);
+
+  // Subtract duration plus a 1-day buffer so multi-day occurrences overlapping `fromMs` are kept
+  const searchStartLocal = toZoneDate(fromMs - durationMs - MS_PER_DAY, APP_TIMEZONE);
+  const searchStartUtcDate = Date.UTC(
+    searchStartLocal.getFullYear(),
+    searchStartLocal.getMonth(),
+    searchStartLocal.getDate(),
+  );
 
   const endSearchDateKey = formatLagosDateKey(clampedToMs + MS_PER_DAY);
   let generated = 0;
@@ -213,12 +223,14 @@ export function expand(
     if (effectiveUntilDate && dateKey > effectiveUntilDate) return false;
 
     const origStartMs = lagosLocalToUtcMs(y, m, d, startHour, startMin);
-    if (origStartMs < lagosLocalToUtcMs(startY, startM, startD, startHour, startMin)) {
+    if (origStartMs < startOrigMs) {
       return true;
     }
 
-    generated++;
-    if (generated > maxCount) return false;
+    if (hasCountLimit) {
+      generated++;
+      if (generated > maxCount) return false;
+    }
 
     const origEndMs = origStartMs + durationMs;
     const key = formatLagosOccurrenceKey(origStartMs);
@@ -235,7 +247,12 @@ export function expand(
 
   if (rule.freq === 'daily') {
     const interval = Math.max(1, Math.min(30, rule.interval));
+    const stepMs = interval * MS_PER_DAY;
     let curUtc = startUtcDate;
+    if (!hasCountLimit && searchStartUtcDate > startUtcDate) {
+      const skippedSteps = Math.floor((searchStartUtcDate - startUtcDate) / stepMs);
+      curUtc = startUtcDate + skippedSteps * stepMs;
+    }
     let safety = 0;
     while (safety < 15000 && generated < maxCount) {
       safety++;
@@ -247,15 +264,20 @@ export function expand(
       if (effectiveUntilDate && dateKey > effectiveUntilDate) break;
       if (dateKey > endSearchDateKey) break;
       if (!pushCandidate(y, m, d)) break;
-      curUtc += interval * MS_PER_DAY;
+      curUtc += stepMs;
     }
   } else if (rule.freq === 'weekly') {
     const interval = Math.max(1, Math.min(4, rule.interval));
+    const stepMs = interval * 7 * MS_PER_DAY;
     const weekdays = (rule.weekdays && rule.weekdays.length > 0 ? [...rule.weekdays] : [startLocal.getDay()])
       .filter((w) => w >= 0 && w <= 6)
       .sort((a, b) => a - b);
 
     let weekSunday = startWeekSunday;
+    if (!hasCountLimit && searchStartUtcDate > startWeekSunday) {
+      const skippedSteps = Math.floor((searchStartUtcDate - startWeekSunday) / stepMs);
+      weekSunday = startWeekSunday + skippedSteps * stepMs;
+    }
     let safety = 0;
     while (safety < 2000 && generated < maxCount) {
       safety++;
@@ -275,12 +297,22 @@ export function expand(
         }
       }
       if (!keepGoing) break;
-      weekSunday += interval * 7 * MS_PER_DAY;
+      weekSunday += stepMs;
     }
   } else {
     const interval = Math.max(1, Math.min(12, rule.interval));
     let y = startY;
     let m = startM;
+    if (!hasCountLimit) {
+      const startMonthIndex = startY * 12 + (startM - 1);
+      const searchMonthIndex = searchStartLocal.getFullYear() * 12 + searchStartLocal.getMonth();
+      if (searchMonthIndex > startMonthIndex) {
+        const skippedSteps = Math.floor((searchMonthIndex - startMonthIndex) / interval);
+        const targetMonthIndex = startMonthIndex + skippedSteps * interval;
+        y = Math.floor(targetMonthIndex / 12);
+        m = (targetMonthIndex % 12) + 1;
+      }
+    }
     let safety = 0;
     while (safety < 1200 && generated < maxCount) {
       safety++;

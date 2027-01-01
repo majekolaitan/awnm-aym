@@ -1,7 +1,14 @@
 import { eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
+import { UNIT_LEVEL_LABELS } from '../../../shared/constants';
+import {
+  buildUnitMap,
+  EXPECTED_PARENT_LEVEL,
+  getAncestorIds,
+} from '../../../shared/permissions';
 import { unitWriteSchema } from '../../../shared/schemas';
+import type { Unit, UnitLevel } from '../../../shared/types';
 import { jsonError, type AppEnv } from '../../auth/middleware';
 import { assignments, units } from '../../db/schema';
 import { writeAudit } from '../../services/audit';
@@ -9,6 +16,101 @@ import { randomId } from '../../services/crypto';
 import { refreshCatalogue } from '../../services/notify';
 
 export const unitAdminRoutes = new Hono<AppEnv>();
+
+function toUnitList(rows: ReadonlyArray<typeof units.$inferSelect>): Unit[] {
+  return rows.map((u) => ({
+    id: u.id,
+    level: u.level as UnitLevel,
+    name: u.name,
+    parentId: u.parentId,
+    active: u.active,
+  }));
+}
+
+function validateUnitParent(
+  allUnits: ReadonlyArray<Unit>,
+  params: {
+    id?: string;
+    level: UnitLevel;
+    parentId: string | null;
+    requireActiveParent: boolean;
+  },
+):
+  | { ok: true }
+  | { ok: false; status: 400 | 409; code: 'VALIDATION_ERROR' | 'CONFLICT'; message: string } {
+  const { id, level, parentId, requireActiveParent } = params;
+  const expectedParentLevel = EXPECTED_PARENT_LEVEL[level];
+
+  if (expectedParentLevel === null) {
+    if (parentId !== null) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'VALIDATION_ERROR',
+        message: `${UNIT_LEVEL_LABELS[level]} cannot have a parent unit.`,
+      };
+    }
+    return { ok: true };
+  }
+
+  if (!parentId) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'VALIDATION_ERROR',
+      message: `Select a parent ${UNIT_LEVEL_LABELS[expectedParentLevel].toLowerCase()}.`,
+    };
+  }
+
+  if (id && parentId === id) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'CONFLICT',
+      message: 'A unit cannot be its own parent.',
+    };
+  }
+
+  const unitMap = buildUnitMap(allUnits);
+  const parent = unitMap.get(parentId);
+  if (!parent) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'VALIDATION_ERROR',
+      message: 'Selected parent unit does not exist.',
+    };
+  }
+
+  if (parent.level !== expectedParentLevel) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'VALIDATION_ERROR',
+      message: `Parent for a ${UNIT_LEVEL_LABELS[level].toLowerCase()} must be a ${UNIT_LEVEL_LABELS[expectedParentLevel].toLowerCase()}.`,
+    };
+  }
+
+  if (requireActiveParent && !parent.active) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'VALIDATION_ERROR',
+      message: 'Selected parent unit is inactive.',
+    };
+  }
+
+  if (id && getAncestorIds(parentId, unitMap).has(id)) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'CONFLICT',
+      message: 'This parent choice would create a cycle in the unit hierarchy.',
+    };
+  }
+
+  return { ok: true };
+}
 
 // Units CRUD (deactivated, never deleted)
 unitAdminRoutes.get('/units', async (c) => {
@@ -44,6 +146,16 @@ unitAdminRoutes.post('/units', async (c) => {
     return jsonError(c, 400, 'VALIDATION_ERROR', parsed.issues[0]?.message || 'Check unit fields.');
   }
 
+  const allRows = await db.select().from(units);
+  const parentCheck = validateUnitParent(toUnitList(allRows), {
+    level: parsed.output.level,
+    parentId: parsed.output.parentId,
+    requireActiveParent: true,
+  });
+  if (!parentCheck.ok) {
+    return jsonError(c, parentCheck.status, parentCheck.code, parentCheck.message);
+  }
+
   const now = Date.now();
   const id = randomId('unit');
   await db.insert(units).values({
@@ -73,12 +185,27 @@ unitAdminRoutes.put('/units/:id', async (c) => {
   const db = c.get('db');
   const user = c.get('user')!;
   const id = c.req.param('id');
-  const existing = await db.select().from(units).where(eq(units.id, id)).get();
+  const allRows = await db.select().from(units);
+  const existing = allRows.find((u) => u.id === id);
   if (!existing) return jsonError(c, 404, 'NOT_FOUND', 'Unit not found.');
 
   const parsed = v.safeParse(unitWriteSchema, await c.req.json().catch(() => ({})));
   if (!parsed.success) {
     return jsonError(c, 400, 'VALIDATION_ERROR', parsed.issues[0]?.message || 'Check unit fields.');
+  }
+
+  if (parsed.output.level !== existing.level) {
+    return jsonError(c, 409, 'CONFLICT', 'A unit level cannot be changed.');
+  }
+
+  const parentCheck = validateUnitParent(toUnitList(allRows), {
+    id,
+    level: existing.level as UnitLevel,
+    parentId: parsed.output.parentId,
+    requireActiveParent: parsed.output.parentId !== existing.parentId,
+  });
+  if (!parentCheck.ok) {
+    return jsonError(c, parentCheck.status, parentCheck.code, parentCheck.message);
   }
 
   await db

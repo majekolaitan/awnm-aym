@@ -236,16 +236,21 @@ subscriptionRoutes.post('/invitations/:token/accept', requireAuth, async (c) => 
     .get();
 
   if (!existingRole) {
-    await db.insert(assignments).values({
-      id: randomId('asg'),
-      unitId: inv.unitId,
-      userId: user.id,
-      role: inv.role,
-      title: inv.title,
-      createdBy: inv.createdBy,
-      createdAt: now,
-      updatedAt: now,
-    });
+    await db
+      .insert(assignments)
+      .values({
+        id: randomId('asg'),
+        unitId: inv.unitId,
+        userId: user.id,
+        role: inv.role,
+        title: inv.title,
+        createdBy: inv.createdBy,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoNothing({
+        target: [assignments.unitId, assignments.userId, assignments.role],
+      });
   }
 
   await db

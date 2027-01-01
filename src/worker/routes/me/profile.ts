@@ -14,6 +14,7 @@ import {
   profiles,
   pushSubscriptions,
   submissions,
+  units,
   user as userTable,
 } from '../../db/schema';
 import { resolveOccurrenceSnapshot } from '../../services/events';
@@ -167,6 +168,43 @@ profileRoutes.patch('/me', requireAuth, async (c) => {
     });
   }
 
+  const district = await db
+    .select({ id: units.id, level: units.level, active: units.active })
+    .from(units)
+    .where(eq(units.id, parsed.output.districtId))
+    .get();
+  if (!district || !district.active || district.level !== 'district') {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Choose an active district.', {
+      districtId: 'Choose an active district.',
+    });
+  }
+
+  let validatedChurchId: string | null = null;
+  let validatedChurchOther: string | null = parsed.output.churchOther;
+  if (parsed.output.churchId) {
+    const church = await db
+      .select({
+        id: units.id,
+        level: units.level,
+        parentId: units.parentId,
+        active: units.active,
+      })
+      .from(units)
+      .where(eq(units.id, parsed.output.churchId))
+      .get();
+    if (!church || !church.active || church.level !== 'church' || church.parentId !== district.id) {
+      return jsonError(
+        c,
+        400,
+        'VALIDATION_ERROR',
+        'Choose an active church in the selected district.',
+        { churchId: 'Choose an active church in the selected district.' },
+      );
+    }
+    validatedChurchId = church.id;
+    validatedChurchOther = null;
+  }
+
   const existing = await db.select().from(profiles).where(eq(profiles.userId, authUser.id)).get();
   const isFirstComplete = !existing?.adultConfirmed || !existing?.consentVersion;
   if (isFirstComplete) {
@@ -185,9 +223,9 @@ profileRoutes.patch('/me', requireAuth, async (c) => {
       userId: authUser.id,
       fullName: parsed.output.fullName,
       phone,
-      districtId: parsed.output.districtId,
-      churchId: parsed.output.churchId,
-      churchOther: parsed.output.churchOther,
+      districtId: district.id,
+      churchId: validatedChurchId,
+      churchOther: validatedChurchOther,
       adultConfirmed: true,
       consentVersion: CONSENT_VERSION,
       consentedAt: existing?.consentedAt || now,
@@ -204,9 +242,9 @@ profileRoutes.patch('/me', requireAuth, async (c) => {
       set: {
         fullName: parsed.output.fullName,
         phone,
-        districtId: parsed.output.districtId,
-        churchId: parsed.output.churchId,
-        churchOther: parsed.output.churchOther,
+        districtId: district.id,
+        churchId: validatedChurchId,
+        churchOther: validatedChurchOther,
         adultConfirmed: true,
         consentVersion: CONSENT_VERSION,
         consentedAt: existing?.consentedAt || now,

@@ -1,6 +1,16 @@
 import { UNIT_LEVEL_ORDER } from './constants';
 import type { AssignmentView, LeaderRole, Unit, UnitLevel } from './types';
 
+export const EXPECTED_PARENT_LEVEL: Record<UnitLevel, UnitLevel | null> = {
+  gc: null,
+  division: 'gc',
+  union: 'division',
+  mission: 'union',
+  zone: 'mission',
+  district: 'zone',
+  church: 'district',
+};
+
 export function buildUnitMap(units: ReadonlyArray<Unit>): Map<string, Unit> {
   const map = new Map<string, Unit>();
   for (const u of units) {

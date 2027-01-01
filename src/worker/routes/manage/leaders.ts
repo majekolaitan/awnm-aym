@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import { INVITATION_VALID_DAYS } from '../../../shared/constants';
@@ -126,16 +126,50 @@ leaderRoutes.post('/leaders', async (c) => {
     .get();
 
   if (targetUser) {
-    await db.insert(assignments).values({
-      id: randomId('asg'),
-      unitId: targetUnit.id,
-      userId: targetUser.id,
-      role: parsed.output.role,
-      title: parsed.output.title || null,
-      createdBy: user.id,
-      createdAt: now,
-      updatedAt: now,
-    });
+    const existingAssignment = await db
+      .select({ id: assignments.id })
+      .from(assignments)
+      .where(
+        and(
+          eq(assignments.unitId, targetUnit.id),
+          eq(assignments.userId, targetUser.id),
+          eq(assignments.role, parsed.output.role),
+        ),
+      )
+      .get();
+
+    if (existingAssignment) {
+      return jsonError(
+        c,
+        409,
+        'CONFLICT',
+        'This person already has that role for this unit.',
+      );
+    }
+
+    try {
+      await db.insert(assignments).values({
+        id: randomId('asg'),
+        unitId: targetUnit.id,
+        userId: targetUser.id,
+        role: parsed.output.role,
+        title: parsed.output.title || null,
+        createdBy: user.id,
+        createdAt: now,
+        updatedAt: now,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('UNIQUE constraint failed')) {
+        return jsonError(
+          c,
+          409,
+          'CONFLICT',
+          'This person already has that role for this unit.',
+        );
+      }
+      throw err;
+    }
 
     await createNotification(db, {
       audienceType: 'person',
@@ -174,6 +208,29 @@ leaderRoutes.post('/leaders', async (c) => {
 
     c.executionCtx.waitUntil(wakeSender(c.env.SENDER));
     return c.json({ ok: true, immediate: true });
+  }
+
+  const existingInvite = await db
+    .select({ id: invitations.id })
+    .from(invitations)
+    .where(
+      and(
+        eq(invitations.unitId, targetUnit.id),
+        eq(invitations.email, parsed.output.email),
+        eq(invitations.role, parsed.output.role),
+        isNull(invitations.acceptedAt),
+        gt(invitations.expiresAt, now),
+      ),
+    )
+    .get();
+
+  if (existingInvite) {
+    return jsonError(
+      c,
+      409,
+      'CONFLICT',
+      'A pending invitation already exists for this email and role.',
+    );
   }
 
   const token = randomId('inv');
