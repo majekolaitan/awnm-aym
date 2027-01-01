@@ -46,6 +46,7 @@ export function FindTicketScreen() {
   const [number, setNumber] = useState('');
   const [contact, setContact] = useState('');
   const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<FoundResponse | null>(null);
@@ -98,6 +99,8 @@ export function FindTicketScreen() {
       setError(err instanceof Error ? err.message : 'No ticket matched those details.');
     } finally {
       setLoading(false);
+      setTurnstileToken('');
+      setTurnstileResetKey((k) => k + 1);
     }
   };
 
@@ -127,7 +130,7 @@ export function FindTicketScreen() {
                 onInput={(e) => setContact((e.currentTarget as HTMLInputElement).value)}
               />
             </Field>
-            <Turnstile onToken={setTurnstileToken} />
+            <Turnstile onToken={setTurnstileToken} resetKey={turnstileResetKey} />
             {error && <ErrorState message={error} />}
             <Button type="submit" variant="primary" fullWidth loading={loading} loadingText="Searching...">
               Find ticket

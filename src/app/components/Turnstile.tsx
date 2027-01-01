@@ -13,6 +13,7 @@ declare global {
           'error-callback'?: () => void;
         },
       ) => string;
+      reset?: (id: string) => void;
       remove?: (id: string) => void;
     };
   }
@@ -45,15 +46,17 @@ function loadTurnstileScript(): Promise<void> {
 
 export function Turnstile({
   onToken,
+  resetKey = 0,
 }: {
   onToken: (token: string) => void;
+  resetKey?: number;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
+  const widgetIdRef = useRef<string | null>(null);
   const onTokenRef = useRef(onToken);
   onTokenRef.current = onToken;
 
   useEffect(() => {
-    let widgetId: string | null = null;
     let cancelled = false;
 
     void (async () => {
@@ -61,7 +64,7 @@ export function Turnstile({
         const cfg = await getPublicConfig();
         await loadTurnstileScript();
         if (cancelled || !ref.current || !window.turnstile) return;
-        widgetId = window.turnstile.render(ref.current, {
+        widgetIdRef.current = window.turnstile.render(ref.current, {
           sitekey: cfg.turnstileSiteKey,
           callback: (tok) => onTokenRef.current(tok),
           'expired-callback': () => onTokenRef.current(''),
@@ -74,11 +77,22 @@ export function Turnstile({
 
     return () => {
       cancelled = true;
+      const widgetId = widgetIdRef.current;
+      widgetIdRef.current = null;
       if (widgetId && window.turnstile?.remove) {
         window.turnstile.remove(widgetId);
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (resetKey === 0) return;
+    onTokenRef.current('');
+    const widgetId = widgetIdRef.current;
+    if (widgetId && window.turnstile?.reset) {
+      window.turnstile.reset(widgetId);
+    }
+  }, [resetKey]);
 
   return <div ref={ref} class="turnstile-slot" />;
 }

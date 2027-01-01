@@ -30,6 +30,7 @@ export function SignInScreen() {
   const [otp, setOtp] = useState('');
   const [step, setStep] = useState<'email' | 'code'>('email');
   const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
   const [cooldown, setCooldown] = useState(0);
   const [busyMode, setBusyMode] = useState<'none' | 'google' | 'code'>('none');
   const [error, setError] = useState<string | null>(null);
@@ -124,6 +125,8 @@ export function SignInScreen() {
       setError(err instanceof Error ? err.message : 'Could not send code.');
     } finally {
       setBusyMode('none');
+      setTurnstileToken('');
+      setTurnstileResetKey((k) => k + 1);
     }
   };
 
@@ -243,7 +246,7 @@ export function SignInScreen() {
                 onInput={(e) => setEmail((e.currentTarget as HTMLInputElement).value)}
               />
             </Field>
-            <Turnstile onToken={setTurnstileToken} />
+            <Turnstile onToken={setTurnstileToken} resetKey={turnstileResetKey} />
             <Button
               type="submit"
               variant="secondary"

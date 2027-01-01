@@ -48,6 +48,7 @@ export function useRegisterForm(code?: string) {
   const [privacyConsent, setPrivacyConsent] = useState(false);
   const [groupConsent, setGroupConsent] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
   const [idemKey, setIdemKey] = useState(() => createIdempotencyKey());
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -193,6 +194,10 @@ export function useRegisterForm(code?: string) {
       setSubmitError(err instanceof Error ? err.message : 'Could not submit registration.');
     } finally {
       setSubmitting(false);
+      if (!profile) {
+        setTurnstileToken('');
+        setTurnstileResetKey((k) => k + 1);
+      }
     }
   };
 
@@ -226,6 +231,7 @@ export function useRegisterForm(code?: string) {
     groupConsent,
     setGroupConsent,
     setTurnstileToken,
+    turnstileResetKey,
     submitting,
     submitError,
     fieldErrors,

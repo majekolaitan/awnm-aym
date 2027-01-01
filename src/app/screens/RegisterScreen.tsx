@@ -184,7 +184,9 @@ export default function RegisterScreen({ code }: { code?: string }) {
               }
             />
 
-            {!reg.profile && <Turnstile onToken={reg.setTurnstileToken} />}
+            {!reg.profile && (
+              <Turnstile onToken={reg.setTurnstileToken} resetKey={reg.turnstileResetKey} />
+            )}
 
             {reg.submitError && <ErrorState message={reg.submitError} />}
 
