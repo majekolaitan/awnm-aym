@@ -51,7 +51,7 @@ export function AppHeader({
   const { unreadAlerts, profile } = useApp();
   return (
     <header class={styles.header}>
-      <div class={styles.headerBrand}>
+      <div class={styles.headerLeft}>
         {backHref ? (
           <a href={backHref} class={styles.iconBtn} aria-label="Back">
             <Icon name="chevronLeft" />

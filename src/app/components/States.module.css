@@ -65,7 +65,7 @@
   position: fixed;
   left: var(--s4);
   right: var(--s4);
-  bottom: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px) + var(--s3));
+  bottom: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px) + var(--sticky-bar-h, 0px) + var(--s3));
   z-index: 950;
   max-width: 440px;
   margin: 0 auto;
@@ -87,6 +87,6 @@
 
 @media (min-width: 768px) {
   .toast {
-    bottom: var(--s6);
+    bottom: calc(var(--sticky-bar-h, 0px) + var(--s6));
   }
 }

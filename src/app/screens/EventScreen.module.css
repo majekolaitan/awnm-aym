@@ -1,5 +1,9 @@
 .page {
-  padding-bottom: 92px;
+  padding-bottom: 0;
+}
+
+.pageWithRegBar {
+  padding-bottom: calc(var(--sticky-bar-h, 88px) + var(--s4));
 }
 
 .flyerBox {
@@ -86,6 +90,15 @@
 .regMeta {
   font-size: var(--fs-xs);
   color: var(--muted);
+}
+
+.regInfo {
+  flex: 1;
+  min-width: 0;
+}
+
+.regAction {
+  flex-shrink: 0;
 }
 
 @media (min-width: 768px) {

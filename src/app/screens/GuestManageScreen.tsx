@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'preact/hooks';
 import { MAX_RECEIPT_PDF_BYTES } from '@shared/constants';
+import { formatDateTime } from '@shared/format';
 import type { BankAccount, TicketSummary } from '@shared/types';
 import { useApp } from '../context';
 import { apiRequest } from '../lib/api';
 import { compressReceiptImage } from '../lib/images';
+import { RegistrationBadge } from '../components/Badge';
 import { Button } from '../components/Button';
 import { Field, TextInput } from '../components/Field';
 import { AppHeader } from '../components/Nav';
@@ -11,6 +13,7 @@ import { PaymentPanel } from '../components/PaymentPanel';
 import { ConfirmDialog } from '../components/Sheet';
 import { Banner, DetailSkeleton, ErrorState } from '../components/States';
 import { TicketCard } from '../components/TicketCard';
+import groupStyles from '../components/TicketGroup.module.css';
 
 interface ManagePayload {
   purpose: 'view' | 'proof' | 'manage';
@@ -233,67 +236,126 @@ export function GuestManageScreen({ token }: { token?: string }) {
                 </>
               )}
 
-            {data.attendees.map((a) => (
-              <div key={a.id} class="stack-2">
-                <TicketCard
-                  ticket={{
-                    submissionId: data.submissionId,
-                    attendeeId: a.id,
-                    number: a.number,
-                    paymentRef: data.paymentRef,
-                    isGroup: data.isGroup,
-                    eventId: data.eventId,
-                    familyId: '',
-                    code: data.code,
-                    slug: data.slug,
-                    eventTitle: data.eventTitle,
-                    eventStatus: data.eventStatus,
-                    occurrenceKey: data.occurrenceKey,
-                    startAt: data.startAt,
-                    endAt: data.endAt,
-                    allDay: data.allDay,
-                    venue: data.venue,
-                    town: data.town,
-                    unitName: data.unitName,
-                    attendeeName: a.name,
-                    gender: a.gender,
-                    ageGroup: a.ageGroup,
-                    status: data.status,
-                    attendeeCancelledAt: a.cancelledAt,
-                    feeKobo: data.feeKobo,
-                    totalDueKobo: data.totalDueKobo,
-                    holdExpiresAt: data.holdExpiresAt,
-                    viewToken: a.viewToken,
-                    lastCheckedAt: data.checkedAt,
-                  }}
-                />
+            {data.attendees.length > 1 && (
+              <section class={groupStyles.groupCard}>
+                <div class={groupStyles.groupHead}>
+                  <div>
+                    <h2 class={groupStyles.groupTitle}>{data.eventTitle}</h2>
+                    <div class={`${groupStyles.groupMeta} tabular`}>
+                      {formatDateTime(data.startAt, 'Africa/Lagos', !data.allDay)}
+                    </div>
+                    <div class={groupStyles.groupMeta}>
+                      <span class="mono">{data.paymentRef}</span> · {data.attendees.length} people
+                    </div>
+                  </div>
+                  <RegistrationBadge status={data.status} />
+                </div>
+                {profile && data.purpose === 'manage' && (
+                  <Button variant="secondary" fullWidth onClick={() => void handleClaim()}>
+                    Add to my account
+                  </Button>
+                )}
                 {data.purpose === 'manage' &&
-                  data.isGroup &&
-                  !a.cancelledAt &&
                   data.status !== 'cancelled' &&
                   data.status !== 'expired' &&
                   Date.now() < data.startAt && (
                     <Button
                       variant="danger"
-                      compact
+                      fullWidth
                       onClick={() => {
-                        setCancelAttendee({ id: a.id, name: a.name });
+                        setCancelAttendee(null);
                         setCancelOpen(true);
                       }}
                     >
-                      Cancel {a.name}
+                      Cancel entire group
                     </Button>
                   )}
-              </div>
-            ))}
+              </section>
+            )}
 
-            {profile && data.purpose === 'manage' && (
+            {data.attendees.map((a) => {
+              const ticketCard = (
+                <div class="stack-2">
+                  <TicketCard
+                    ticket={{
+                      submissionId: data.submissionId,
+                      attendeeId: a.id,
+                      number: a.number,
+                      paymentRef: data.paymentRef,
+                      isGroup: data.isGroup,
+                      eventId: data.eventId,
+                      familyId: '',
+                      code: data.code,
+                      slug: data.slug,
+                      eventTitle: data.eventTitle,
+                      eventStatus: data.eventStatus,
+                      occurrenceKey: data.occurrenceKey,
+                      startAt: data.startAt,
+                      endAt: data.endAt,
+                      allDay: data.allDay,
+                      venue: data.venue,
+                      town: data.town,
+                      unitName: data.unitName,
+                      attendeeName: a.name,
+                      gender: a.gender,
+                      ageGroup: a.ageGroup,
+                      status: data.status,
+                      attendeeCancelledAt: a.cancelledAt,
+                      feeKobo: data.feeKobo,
+                      totalDueKobo: data.totalDueKobo,
+                      holdExpiresAt: data.holdExpiresAt,
+                      viewToken: a.viewToken,
+                      lastCheckedAt: data.checkedAt,
+                    }}
+                  />
+                  {data.purpose === 'manage' &&
+                    data.isGroup &&
+                    !a.cancelledAt &&
+                    data.status !== 'cancelled' &&
+                    data.status !== 'expired' &&
+                    Date.now() < data.startAt && (
+                      <Button
+                        variant="danger"
+                        compact
+                        onClick={() => {
+                          setCancelAttendee({ id: a.id, name: a.name });
+                          setCancelOpen(true);
+                        }}
+                      >
+                        Cancel {a.name}
+                      </Button>
+                    )}
+                </div>
+              );
+
+              if (data.attendees.length <= 1) {
+                return <div key={a.id}>{ticketCard}</div>;
+              }
+
+              return (
+                <details
+                  key={a.id}
+                  open={data.attendees.length <= 3}
+                  class={groupStyles.itemDetails}
+                >
+                  <summary class={groupStyles.itemSummary}>
+                    <span>{a.name}</span>
+                    <span class={`mono ${groupStyles.groupMeta}`}>{a.number}</span>
+                    {a.cancelledAt && <RegistrationBadge status="cancelled" />}
+                  </summary>
+                  <div class={groupStyles.itemBody}>{ticketCard}</div>
+                </details>
+              );
+            })}
+
+            {data.attendees.length <= 1 && profile && data.purpose === 'manage' && (
               <Button variant="secondary" fullWidth onClick={() => void handleClaim()}>
                 Add to my account
               </Button>
             )}
 
-            {data.purpose === 'manage' &&
+            {data.attendees.length <= 1 &&
+              data.purpose === 'manage' &&
               data.status !== 'cancelled' &&
               data.status !== 'expired' &&
               Date.now() < data.startAt && (

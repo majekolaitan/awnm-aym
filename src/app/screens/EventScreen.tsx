@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
 import { CALENDAR_EXPORT_NOTICE } from '@shared/constants';
 import {
@@ -230,8 +230,31 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
           .join(', ')
     : '';
 
+  const regBarRef = useRef<HTMLDivElement | null>(null);
+  const showRegBar = Boolean(
+    event && occurrence && event.registration.enabled && !occurrence.cancelled,
+  );
+
+  useEffect(() => {
+    if (!showRegBar || !regBarRef.current) {
+      document.documentElement.style.removeProperty('--sticky-bar-h');
+      return;
+    }
+    const el = regBarRef.current;
+    const syncHeight = () => {
+      document.documentElement.style.setProperty('--sticky-bar-h', `${el.offsetHeight}px`);
+    };
+    syncHeight();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncHeight) : null;
+    ro?.observe(el);
+    return () => {
+      ro?.disconnect();
+      document.documentElement.style.removeProperty('--sticky-bar-h');
+    };
+  }, [showRegBar]);
+
   return (
-    <div class={styles.page}>
+    <div class={`${styles.page} ${showRegBar ? styles.pageWithRegBar : ''}`}>
       <AppHeader
         backHref="/"
         rightAction={
@@ -384,9 +407,9 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
         )}
       </div>
 
-      {event && occurrence && event.registration.enabled && !occurrence.cancelled && (
-        <div class={styles.regBar}>
-          <div>
+      {showRegBar && event && occurrence && (
+        <div ref={regBarRef} class={styles.regBar}>
+          <div class={styles.regInfo}>
             <div class={`${styles.regPrice} tabular`}>
               {formatNaira(event.registration.feeKobo)}
             </div>
@@ -408,18 +431,20 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
                 : ''}
             </div>
           </div>
-          {availability && !availability.isOpen ? (
-            <Button variant="secondary" disabled>
-              Closed
-            </Button>
-          ) : (
-            <LinkButton
-              href={`/register/${event.code}?occ=${encodeURIComponent(occurrence.occurrenceKey)}&eventId=${encodeURIComponent(event.id)}`}
-              variant="primary"
-            >
-              Register
-            </LinkButton>
-          )}
+          <div class={styles.regAction}>
+            {availability && !availability.isOpen ? (
+              <Button variant="secondary" disabled>
+                Closed
+              </Button>
+            ) : (
+              <LinkButton
+                href={`/register/${event.code}?occ=${encodeURIComponent(occurrence.occurrenceKey)}&eventId=${encodeURIComponent(event.id)}`}
+                variant="primary"
+              >
+                Register
+              </LinkButton>
+            )}
+          </div>
         </div>
       )}
 

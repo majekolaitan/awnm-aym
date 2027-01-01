@@ -56,6 +56,14 @@ function markSabbath(info: { dow: number; el: HTMLElement }): void {
   }
 }
 
+function syncSelectedDay(host: HTMLDivElement | null, dateKey: string): void {
+  if (!host || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return;
+  const prev = host.querySelectorAll('[data-selected="true"]');
+  prev.forEach((el) => el.removeAttribute('data-selected'));
+  const next = host.querySelectorAll(`[data-date="${dateKey}"]`);
+  next.forEach((el) => el.setAttribute('data-selected', 'true'));
+}
+
 /**
  * Lazy-loaded from >= 768px only (Spec D13).
  * Uses FullCalendar v7 MIT package with classic theme CSS mapped to app tokens.
@@ -81,6 +89,8 @@ export default function DesktopCalendar({
   const calRef = useRef<Calendar | null>(null);
   const onSelectDateRef = useRef(onSelectDate);
   onSelectDateRef.current = onSelectDate;
+  const selectedDateKeyRef = useRef(selectedDateKey);
+  selectedDateKeyRef.current = selectedDateKey;
 
   const eventInputs = useMemo(
     () => toEventInputs(occurrences, categoriesById),
@@ -103,6 +113,9 @@ export default function DesktopCalendar({
       dayHeaderDidMount: markSabbath,
       dayCellDidMount: markSabbath,
       dayLaneDidMount: markSabbath,
+      datesSet: () => {
+        syncSelectedDay(hostRef.current, selectedDateKeyRef.current);
+      },
       eventDidMount: (info) => {
         const catHex = info.event.extendedProps['catHex'];
         if (typeof catHex === 'string' && catHex.length > 0) {
@@ -123,6 +136,7 @@ export default function DesktopCalendar({
     });
 
     cal.render();
+    syncSelectedDay(hostRef.current, selectedDateKeyRef.current);
     calRef.current = cal;
     return () => {
       cal.destroy();
@@ -140,12 +154,19 @@ export default function DesktopCalendar({
     const targetView = view === 'week' ? 'timeGridWeek' : 'dayGridMonth';
     if (calRef.current.view.type !== targetView) {
       calRef.current.changeView(targetView, selectedDateKey);
+      syncSelectedDay(hostRef.current, selectedDateKey);
     }
   }, [view]);
 
   useEffect(() => {
-    if (!calRef.current) return;
-    calRef.current.gotoDate(selectedDateKey);
+    const cal = calRef.current;
+    if (!cal) return;
+    const viewStartKey = formatLagosDateKey(cal.view.currentStart.getTime());
+    const viewLastKey = formatLagosDateKey(cal.view.currentEnd.getTime() - 1);
+    if (selectedDateKey < viewStartKey || selectedDateKey > viewLastKey) {
+      cal.gotoDate(selectedDateKey);
+    }
+    syncSelectedDay(hostRef.current, selectedDateKey);
   }, [selectedDateKey]);
 
   const selectedEvents = eventsByDate.get(selectedDateKey) ?? [];

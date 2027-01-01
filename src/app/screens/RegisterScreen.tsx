@@ -1,5 +1,6 @@
 import { CONSENT_TEXT_ADULT, CONSENT_TEXT_GROUP } from '@shared/constants';
-import { formatDateTime } from '@shared/format';
+import { formatDateTime, formatNaira } from '@shared/format';
+import styles from './RegisterScreen.module.css';
 import { Button, LinkButton } from '../components/Button';
 import { Checkbox, Field, SelectInput, TextInput } from '../components/Field';
 import { AppHeader } from '../components/Nav';
@@ -136,19 +137,24 @@ export default function RegisterScreen({ code }: { code?: string }) {
               </div>
             )}
 
-            {reg.attendees.map((att, idx) => (
-              <AttendeeFields
-                key={idx}
-                att={att}
-                idx={idx}
-                mode={reg.mode}
-                totalCount={reg.attendees.length}
-                isLast={idx === reg.attendees.length - 1}
-                fieldErrors={reg.fieldErrors}
-                onChange={(patch) => reg.updateAttendee(idx, patch)}
-                onRemove={() => reg.removeAttendee(idx)}
-              />
-            ))}
+            {reg.attendees.map((att, idx) => {
+              const prefix = `attendees.${idx}.`;
+              const hasError = Object.keys(reg.fieldErrors).some((k) => k.startsWith(prefix));
+              return (
+                <AttendeeFields
+                  key={att.clientId}
+                  att={att}
+                  idx={idx}
+                  mode={reg.mode}
+                  totalCount={reg.attendees.length}
+                  isLast={idx === reg.attendees.length - 1}
+                  fieldErrors={reg.fieldErrors}
+                  hasError={hasError}
+                  onChange={(patch) => reg.updateAttendee(idx, patch)}
+                  onRemove={() => reg.removeAttendee(idx)}
+                />
+              );
+            })}
 
             {reg.mode === 'group' && reg.attendees.length < event.registration.groupMaxSize && (
               <Button variant="secondary" fullWidth onClick={reg.addAttendee}>
@@ -189,6 +195,24 @@ export default function RegisterScreen({ code }: { code?: string }) {
             )}
 
             {reg.submitError && <ErrorState message={reg.submitError} />}
+
+            {event.registration.feeKobo > 0 && (
+              <div class={styles.feeSummary} role="status" aria-live="polite">
+                <div class={styles.feeRow}>
+                  <span>Fee per person</span>
+                  <span class="tabular">{formatNaira(event.registration.feeKobo)}</span>
+                </div>
+                <div class={`${styles.feeRow} ${styles.feeTotal}`}>
+                  <span>
+                    Total due ({reg.attendees.length}{' '}
+                    {reg.attendees.length === 1 ? 'person' : 'people'})
+                  </span>
+                  <span class="tabular">
+                    {formatNaira(event.registration.feeKobo * reg.attendees.length)}
+                  </span>
+                </div>
+              </div>
+            )}
 
             <Button
               type="submit"

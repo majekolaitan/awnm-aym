@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'preact/hooks';
 import { AGE_GROUP_LABELS, CONSENT_TEXT_GUARDIAN } from '@shared/constants';
 import type { AgeGroup, Gender } from '@shared/types';
 import { Button } from '../../components/Button';
@@ -17,6 +18,7 @@ interface Props {
   mode: RegistrationMode;
   totalCount: number;
   isLast: boolean;
+  hasError?: boolean;
   fieldErrors: Record<string, string>;
   onChange: (patch: Partial<AttendeeDraft>) => void;
   onRemove: () => void;
@@ -28,10 +30,19 @@ export function AttendeeFields({
   mode,
   totalCount,
   isLast,
+  hasError,
   fieldErrors,
   onChange,
   onRemove,
 }: Props) {
+  const detailsRef = useRef<HTMLDetailsElement | null>(null);
+
+  useEffect(() => {
+    if (hasError && detailsRef.current) {
+      detailsRef.current.open = true;
+    }
+  }, [hasError, fieldErrors]);
+
   const showAsk = mode !== 'self' && needsUnder18Ask(att.ageGroup);
   const u18 = mode !== 'self' && isEffectiveUnder18(att);
 
@@ -166,7 +177,11 @@ export function AttendeeFields({
 
   if (mode === 'group') {
     return (
-      <details open={isLast || !att.name.trim()} class={styles.attendeeCard}>
+      <details
+        ref={detailsRef}
+        open={isLast || !att.name.trim() || Boolean(hasError)}
+        class={styles.attendeeCard}
+      >
         <summary class={styles.attendeeSummary}>
           {idx + 1}. {att.name || 'Attendee'}
         </summary>

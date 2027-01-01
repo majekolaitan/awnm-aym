@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
+import { formatDateTime } from '@shared/format';
 import type { TicketSummary } from '@shared/types';
 import { useApp } from '../context';
 import { apiRequest } from '../lib/api';
 import { getSavedTickets, saveTickets } from '../lib/idb';
+import { RegistrationBadge } from '../components/Badge';
 import { LinkButton } from '../components/Button';
 import { AppHeader } from '../components/Nav';
 import { EmptyState, ListSkeleton } from '../components/States';
 import { TicketCard } from '../components/TicketCard';
+import groupStyles from '../components/TicketGroup.module.css';
 
 interface LiveTicketResponse {
   eventTitle: string;
@@ -135,6 +138,16 @@ export function TicketsScreen() {
     };
   }, [profile, authLoading]);
 
+  const groups = (() => {
+    const map = new Map<string, TicketSummary[]>();
+    for (const t of tickets) {
+      const list = map.get(t.submissionId) ?? [];
+      list.push(t);
+      map.set(t.submissionId, list);
+    }
+    return Array.from(map.values());
+  })();
+
   return (
     <div>
       <AppHeader
@@ -157,25 +170,72 @@ export function TicketsScreen() {
             onAction={() => route('/find-ticket')}
           />
         ) : (
-          tickets.map((t) => (
-            <div key={t.attendeeId} class="stack-2">
-              <TicketCard ticket={t} />
-              {t.manageToken &&
-                t.status !== 'cancelled' &&
-                t.status !== 'expired' &&
-                (t.status !== 'confirmed' || Date.now() < t.startAt) && (
-                  <LinkButton
-                    href={`/m/${t.manageToken}`}
-                    variant={t.status === 'confirmed' ? 'secondary' : 'primary'}
-                    fullWidth
-                  >
-                    {t.status === 'confirmed'
-                      ? 'Manage registration'
-                      : 'Upload proof or manage'}
-                  </LinkButton>
-                )}
-            </div>
-          ))
+          groups.map((items) => {
+            const first = items[0]!;
+            const showManage =
+              Boolean(first.manageToken) &&
+              first.status !== 'cancelled' &&
+              first.status !== 'expired' &&
+              (first.status !== 'confirmed' || Date.now() < first.startAt);
+            const manageBtn = showManage ? (
+              <LinkButton
+                href={`/m/${first.manageToken}`}
+                variant={first.status === 'confirmed' ? 'secondary' : 'primary'}
+                fullWidth
+              >
+                {first.status === 'confirmed'
+                  ? 'Manage registration'
+                  : 'Upload proof or manage'}
+              </LinkButton>
+            ) : null;
+
+            if (items.length === 1) {
+              return (
+                <div key={first.submissionId} class="stack-2">
+                  <TicketCard ticket={first} />
+                  {manageBtn}
+                </div>
+              );
+            }
+
+            return (
+              <section key={first.submissionId} class={groupStyles.groupCard}>
+                <div class={groupStyles.groupHead}>
+                  <div>
+                    <h2 class={groupStyles.groupTitle}>{first.eventTitle}</h2>
+                    <div class={`${groupStyles.groupMeta} tabular`}>
+                      {formatDateTime(first.startAt, 'Africa/Lagos', !first.allDay)}
+                    </div>
+                    <div class={groupStyles.groupMeta}>
+                      <span class="mono">{first.paymentRef}</span> · {items.length} tickets
+                    </div>
+                  </div>
+                  <RegistrationBadge status={first.status} />
+                </div>
+
+                {manageBtn}
+
+                <div class="stack-2">
+                  {items.map((t) => (
+                    <details
+                      key={t.attendeeId}
+                      open={items.length <= 3}
+                      class={groupStyles.itemDetails}
+                    >
+                      <summary class={groupStyles.itemSummary}>
+                        <span>{t.attendeeName}</span>
+                        <span class={`mono ${groupStyles.groupMeta}`}>{t.number}</span>
+                        {t.attendeeCancelledAt && <RegistrationBadge status="cancelled" />}
+                      </summary>
+                      <div class={groupStyles.itemBody}>
+                        <TicketCard ticket={t} />
+                      </div>
+                    </details>
+                  ))}
+                </div>
+              </section>
+            );
+          })
         )}
       </div>
     </div>

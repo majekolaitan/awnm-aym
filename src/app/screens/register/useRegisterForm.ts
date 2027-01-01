@@ -10,6 +10,7 @@ import {
   emptyAttendee,
   getOccurrenceDisplay,
   isEffectiveUnder18,
+  makeAttendeeClientId,
   resolveSelectedOccurrence,
   type AttendeeDraft,
   type RegistrationMode,
@@ -103,7 +104,12 @@ export function useRegisterForm(code?: string) {
         setEmail(profile ? profile.email : saved.email || '');
         setPhone(saved.phone || profile?.phone || '');
         setChurchLabel(saved.churchLabel || '');
-        setAttendees(saved.attendees);
+        setAttendees(
+          saved.attendees.map((a) => ({
+            ...a,
+            clientId: a.clientId || makeAttendeeClientId(),
+          })),
+        );
         if (saved.idemKey) setIdemKey(saved.idemKey);
       } else if (profile) {
         setMode('self');
@@ -166,9 +172,9 @@ export function useRegisterForm(code?: string) {
         email,
         phone,
         churchLabel,
-        attendees: attendees.map((a) => ({
+        attendees: attendees.map(({ clientId: _clientId, ...a }) => ({
           ...a,
-          under18: mode === 'self' ? false : isEffectiveUnder18(a),
+          under18: mode === 'self' ? false : isEffectiveUnder18({ ...a, clientId: _clientId }),
         })),
         privacyConsent: privacyConsent as true,
         groupConsent: mode === 'group' ? groupConsent : undefined,
@@ -209,10 +215,13 @@ export function useRegisterForm(code?: string) {
         setFieldErrors(err.fields);
         const firstKey = Object.keys(err.fields)[0];
         if (firstKey) {
-          const el =
-            document.getElementById(firstKey) ||
-            document.querySelector<HTMLElement>('[aria-invalid="true"]');
-          el?.focus();
+          window.setTimeout(() => {
+            const el =
+              document.getElementById(firstKey) ||
+              document.querySelector<HTMLElement>('[aria-invalid="true"]');
+            el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            el?.focus();
+          }, 0);
         }
       }
       if (

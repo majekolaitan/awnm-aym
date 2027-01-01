@@ -87,18 +87,14 @@ export default function ManageHomeScreen() {
 
   return (
     <div>
-      <AppHeader
-        title="Manage"
-        rightAction={
+      <AppHeader title="Manage" />
+
+      <div class="container-reading stack-6">
+        <div class="row-wrap">
           <LinkButton href="/manage/events/new" variant="primary" compact>
             <Icon name="plus" size={18} />
             <span>New event</span>
           </LinkButton>
-        }
-      />
-
-      <div class="container-reading stack-6">
-        <div class="row-wrap">
           <LinkButton href="/manage/leaders" variant="secondary" compact>
             Leaders
           </LinkButton>

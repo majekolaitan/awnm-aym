@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { PROOF_WARNING_TEXT } from '@shared/constants';
+import { AGE_GROUP_LABELS, PROOF_WARNING_TEXT } from '@shared/constants';
 import { formatNaira } from '@shared/format';
-import type { RegistrationStatus } from '@shared/types';
+import type { AgeGroup, RegistrationStatus } from '@shared/types';
 import { useApp } from '../../context';
 import { apiRequest } from '../../lib/api';
 import { RegistrationBadge } from '../../components/Badge';
@@ -18,7 +18,7 @@ interface ManagedAttendee {
   number: string;
   name: string;
   gender: string;
-  ageGroup: string;
+  ageGroup: AgeGroup;
   under18: boolean;
   phone: string | null;
   guardianName: string | null;
@@ -55,12 +55,31 @@ type ActionType =
   | 'cancel'
   | 'cancel_attendee';
 
+const ACTION_META: Record<ActionType, { title: string; confirmLabel: string; danger: boolean }> = {
+  approve: { title: 'Approve payment?', confirmLabel: 'Approve payment', danger: false },
+  confirm_without_proof: {
+    title: 'Confirm without proof?',
+    confirmLabel: 'Confirm payment',
+    danger: false,
+  },
+  reject: { title: 'Reject payment proof?', confirmLabel: 'Reject proof', danger: true },
+  undo: { title: 'Undo confirmation?', confirmLabel: 'Undo confirmation', danger: false },
+  reinstate: { title: 'Reinstate registration?', confirmLabel: 'Reinstate', danger: false },
+  cancel: { title: 'Cancel registration?', confirmLabel: 'Cancel registration', danger: true },
+  cancel_attendee: { title: 'Cancel attendee?', confirmLabel: 'Cancel attendee', danger: true },
+};
+
+function formatAgeGroup(group: string): string {
+  return AGE_GROUP_LABELS[group as AgeGroup] ?? group;
+}
+
 export default function EventRegistrationsScreen({ id }: { id?: string }) {
   const { showToast } = useApp();
   const [title, setTitle] = useState('');
   const [unitName, setUnitName] = useState('');
   const [isOrphaned, setIsOrphaned] = useState(false);
   const [subs, setSubs] = useState<ManagedSubmission[]>([]);
+  const [allOccKeys, setAllOccKeys] = useState<string[]>([]);
   const [statusFilter, setStatusFilter] = useState('');
   const [occFilter, setOccFilter] = useState('');
   const [query, setQuery] = useState('');
@@ -75,6 +94,10 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
   const [note, setNote] = useState('');
   const [noteError, setNoteError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setAllOccKeys([]);
+  }, [id]);
 
   const load = async () => {
     if (!id) return;
@@ -94,6 +117,9 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
       setUnitName(res.unitName);
       setIsOrphaned(res.isOrphanedAdminAccess);
       setSubs(res.submissions);
+      setAllOccKeys((prev) =>
+        Array.from(new Set([...prev, ...res.submissions.map((s) => s.occurrenceKey)])).sort(),
+      );
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load registrations.');
@@ -107,9 +133,10 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
   }, [id, statusFilter, occFilter]);
 
   const occOptions = useMemo(() => {
-    const keys = Array.from(new Set(subs.map((s) => s.occurrenceKey))).sort();
-    return keys.length > 1 || (keys[0] && keys[0] !== 'single') ? keys : [];
-  }, [subs]);
+    return allOccKeys.length > 1 || (allOccKeys[0] && allOccKeys[0] !== 'single')
+      ? allOccKeys
+      : [];
+  }, [allOccKeys]);
 
   const visibleSubs = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -119,12 +146,31 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
         s.paymentRef.toLowerCase().includes(q) ||
         (s.email ?? '').toLowerCase().includes(q) ||
         (s.phone ?? '').toLowerCase().includes(q) ||
+        (s.churchLabel ?? '').toLowerCase().includes(q) ||
         (s.txRef ?? '').toLowerCase().includes(q) ||
         s.attendees.some(
           (a) => a.name.toLowerCase().includes(q) || a.number.toLowerCase().includes(q),
         ),
     );
   }, [subs, query]);
+
+  const summary = useMemo(() => {
+    let people = 0;
+    let confirmed = 0;
+    let proofSubmitted = 0;
+    let pendingPayment = 0;
+    let activeDueKobo = 0;
+    for (const s of visibleSubs) {
+      if (s.status === 'confirmed') confirmed++;
+      else if (s.status === 'proof_submitted') proofSubmitted++;
+      else if (s.status === 'pending_payment') pendingPayment++;
+      if (s.status !== 'cancelled' && s.status !== 'expired') {
+        activeDueKobo += s.totalDueKobo;
+        people += s.attendees.filter((a) => !a.cancelledAt).length;
+      }
+    }
+    return { people, confirmed, proofSubmitted, pendingPayment, activeDueKobo };
+  }, [visibleSubs]);
 
   const needsNote =
     actionTarget?.action === 'reject' || actionTarget?.action === 'confirm_without_proof';
@@ -158,6 +204,25 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
     } finally {
       setBusy(false);
     }
+  };
+
+  const renderContact = (s: ManagedSubmission) => {
+    if (!s.phone && !s.email && !s.churchLabel) return null;
+    return (
+      <div class={`muted ${styles.small}`}>
+        {s.phone && (
+          <div>
+            Phone: <a href={`tel:${s.phone}`}>{s.phone}</a>
+          </div>
+        )}
+        {s.email && (
+          <div>
+            Email: <a href={`mailto:${s.email}`}>{s.email}</a>
+          </div>
+        )}
+        {s.churchLabel && <div>Church: {s.churchLabel}</div>}
+      </div>
+    );
   };
 
   const renderActions = (s: ManagedSubmission) => (
@@ -222,6 +287,7 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
   const csvUrl = id
     ? `/api/manage/events/${encodeURIComponent(id)}/registrations.csv${occFilter ? `?occ=${encodeURIComponent(occFilter)}` : ''}`
     : '';
+  const activeMeta = actionTarget ? ACTION_META[actionTarget.action] : null;
 
   return (
     <div>
@@ -262,7 +328,7 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
             </SelectInput>
           </Field>
 
-          <Field id="reg-search" label="Search name, number or reference">
+          <Field id="reg-search" label="Search name, number, church or contact">
             <TextInput
               id="reg-search"
               type="search"
@@ -298,6 +364,33 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
           <EmptyState icon="ticket" message="No registrations match this filter." />
         ) : (
           <>
+            <div class={styles.summaryBar} role="status" aria-live="polite">
+              <span class="tabular">
+                <strong>{summary.people}</strong> active{' '}
+                {summary.people === 1 ? 'person' : 'people'}
+              </span>
+              <span class="tabular">
+                <strong>{summary.confirmed}</strong> confirmed
+              </span>
+              <span class="tabular">
+                <strong>{summary.proofSubmitted}</strong> proof to review
+              </span>
+              <span class="tabular">
+                <strong>{summary.pendingPayment}</strong> pending payment
+              </span>
+              {summary.activeDueKobo > 0 && (
+                <span class="tabular">
+                  <strong>{formatNaira(summary.activeDueKobo)}</strong> total active fees
+                </span>
+              )}
+            </div>
+
+            {summary.proofSubmitted > 0 && (
+              <Banner tone="warn" icon="alertTriangle">
+                {PROOF_WARNING_TEXT}
+              </Banner>
+            )}
+
             <div class={styles.cardsList}>
               {visibleSubs.map((s) => (
                 <article key={s.id} class={styles.card}>
@@ -311,6 +404,8 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
                     {s.attendees.length === 1 ? 'person' : 'people'}
                     {s.occurrenceKey !== 'single' ? ` · ${s.occurrenceKey.slice(0, 10)}` : ''}
                   </div>
+
+                  {renderContact(s)}
 
                   {s.refundToArrange && (
                     <Banner tone="warn" icon="alertTriangle">
@@ -328,7 +423,8 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
                     {s.attendees.map((a) => (
                       <div key={a.id} class={styles.attRow}>
                         <span class={a.cancelledAt ? styles.attCancelled : ''}>
-                          <strong>{a.name}</strong> ({a.number}, {a.gender}, {a.ageGroup})
+                          <strong>{a.name}</strong> ({a.number}, {a.gender},{' '}
+                          {formatAgeGroup(a.ageGroup)})
                           {a.under18 && a.guardianName
                             ? ` · Guardian: ${a.guardianName} (${a.guardianPhone})`
                             : ''}
@@ -366,12 +462,6 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
                     </div>
                   )}
 
-                  {s.status === 'proof_submitted' && (
-                    <Banner tone="warn" icon="alertTriangle">
-                      {PROOF_WARNING_TEXT}
-                    </Banner>
-                  )}
-
                   {renderActions(s)}
                 </article>
               ))}
@@ -382,7 +472,7 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
                 <thead>
                   <tr>
                     <th>Reference</th>
-                    <th>Attendees</th>
+                    <th>Attendees &amp; Contact</th>
                     <th>Status</th>
                     <th>Amount</th>
                     <th>Proof</th>
@@ -403,7 +493,7 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
                           <div key={a.id} class={styles.attRow}>
                             <span class={a.cancelledAt ? styles.attCancelled : ''}>
                               <strong>{a.name}</strong> · <span class="mono">{a.number}</span> (
-                              {a.gender}, {a.ageGroup})
+                              {a.gender}, {formatAgeGroup(a.ageGroup)})
                               {a.under18 && a.guardianName
                                 ? ` · Guardian: ${a.guardianName} (${a.guardianPhone})`
                                 : ''}
@@ -428,7 +518,7 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
                               )}
                           </div>
                         ))}
-                        {s.churchLabel && <div class="muted">{s.churchLabel}</div>}
+                        {renderContact(s)}
                       </td>
                       <td>
                         <RegistrationBadge status={s.status} />
@@ -452,14 +542,7 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
                           </a>
                         )}
                       </td>
-                      <td>
-                        {s.status === 'proof_submitted' && (
-                          <div class={styles.small}>
-                            <strong>{PROOF_WARNING_TEXT}</strong>
-                          </div>
-                        )}
-                        {renderActions(s)}
-                      </td>
+                      <td>{renderActions(s)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -474,7 +557,7 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
         title={
           actionTarget?.action === 'cancel_attendee'
             ? `Cancel ${actionTarget.attendee?.name ?? 'attendee'}?`
-            : `Confirm ${actionTarget?.action.replace(/_/g, ' ') ?? ''}`
+            : activeMeta?.title ?? ''
         }
         message={
           actionTarget?.action === 'approve'
@@ -483,12 +566,8 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
               ? `Cancel ${actionTarget.attendee?.name ?? ''} from ${actionTarget.sub.paymentRef}? Unpaid amounts recalculate automatically.`
               : `Update registration ${actionTarget?.sub.paymentRef ?? ''}?`
         }
-        confirmLabel="Confirm"
-        danger={
-          actionTarget?.action === 'reject' ||
-          actionTarget?.action === 'cancel' ||
-          actionTarget?.action === 'cancel_attendee'
-        }
+        confirmLabel={activeMeta?.confirmLabel ?? 'Confirm'}
+        danger={activeMeta?.danger ?? true}
         loading={busy}
         onCancel={() => {
           setActionTarget(null);

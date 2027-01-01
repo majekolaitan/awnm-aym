@@ -13,6 +13,7 @@ import type {
 export type RegistrationMode = 'self' | 'guest' | 'group';
 
 export interface AttendeeDraft {
+  clientId: string;
   name: string;
   gender: Gender;
   ageGroup: AgeGroup;
@@ -45,8 +46,16 @@ export interface OccurrenceDisplay {
   town: string;
 }
 
+let nextAttendeeSeq = 0;
+
+export function makeAttendeeClientId(): string {
+  nextAttendeeSeq += 1;
+  return `att_draft_${Date.now().toString(36)}_${nextAttendeeSeq}`;
+}
+
 export function emptyAttendee(prefill?: Partial<AttendeeDraft>): AttendeeDraft {
   return {
+    clientId: prefill?.clientId || makeAttendeeClientId(),
     name: prefill?.name ?? '',
     gender: prefill?.gender ?? 'male',
     ageGroup: prefill?.ageGroup ?? 'young_adult',
