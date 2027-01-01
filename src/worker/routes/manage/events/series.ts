@@ -26,6 +26,7 @@ import {
   expandOriginalDateToKeyMap,
   planWholeSeriesScheduleMigration,
   validateEventDomain,
+  validateFlyerKey,
 } from './helpers';
 
 export const eventSeriesRoutes = new Hono<AppEnv>();
@@ -239,6 +240,11 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
     return jsonError(c, 400, 'VALIDATION_ERROR', domain.message, domain.fields);
   }
   const { contactPhone, feeKobo } = domain;
+
+  const flyerCheck = await validateFlyerKey(db, input.flyerKey, existing.flyerKey);
+  if (!flyerCheck.ok) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', flyerCheck.message, flyerCheck.fields);
+  }
 
   const now = Date.now();
   const fam = await db

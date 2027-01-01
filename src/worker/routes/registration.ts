@@ -7,7 +7,7 @@ import { registrationSubmitSchema } from '../../shared/schemas';
 import { checkRateLimit, jsonError, type AppEnv } from '../auth/middleware';
 import { attendees, profiles, submissions } from '../db/schema';
 import { timingSafeEqual } from '../services/crypto';
-import { getAvailability } from '../services/events';
+import { computeHoldExpiry, getAvailability } from '../services/events';
 import { wakeSender } from '../services/notify';
 import { verifyTurnstile } from '../services/turnstile';
 import {
@@ -272,10 +272,18 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
   const totalDueKobo = feeKobo * normalizedAttendees.length;
   const isPaid = feeKobo > 0;
   const status = isPaid ? 'pending_payment' : 'confirmed';
-  const holdExpiresAt =
-    isPaid && evPub.registration.holdHours
-      ? Math.min(occStart, now + evPub.registration.holdHours * 60 * 60 * 1000)
-      : null;
+  const holdExpiresAt = isPaid
+    ? computeHoldExpiry({
+        now,
+        holdHours: evPub.registration.holdHours,
+        occStart,
+        occEnd,
+        closesAt: evPub.recurrence ? occStart : evPub.registration.closesAt,
+      })
+    : null;
+  if (isPaid && evPub.registration.holdHours && holdExpiresAt === null) {
+    return jsonError(c, 409, 'REGISTRATION_CLOSED', 'Registration has closed.');
+  }
 
   const insertResult = await insertSubmissionWithCapacity(c.env.DB, {
     eventId: evPub.id,

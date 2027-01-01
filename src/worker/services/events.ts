@@ -190,6 +190,26 @@ export interface ResolvedOccurrenceView {
 }
 
 /**
+ * Computes payment hold expiry for an unpaid submission.
+ * Caps at the later of occurrence start and configured registration close time
+ * (never exceeding occurrence end) so mid-event registrations do not expire on creation.
+ * Returns null when holdHours is disabled/null or no future deadline remains.
+ */
+export function computeHoldExpiry(params: {
+  now: number;
+  holdHours: number | null;
+  occStart: number;
+  occEnd: number;
+  closesAt: number | null;
+}): number | null {
+  const { now, holdHours, occStart, occEnd, closesAt } = params;
+  if (!holdHours || holdHours <= 0) return null;
+  const effectiveCap = Math.min(occEnd, Math.max(occStart, closesAt ?? occStart));
+  if (effectiveCap <= now) return null;
+  return Math.min(effectiveCap, now + holdHours * 60 * 60 * 1000);
+}
+
+/**
  * Resolves the effective title, dates, venue, and cancelled flag for a submission's
  * specific occurrence key, applying series recurrence start and any exception row.
  */

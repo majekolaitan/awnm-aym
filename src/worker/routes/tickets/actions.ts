@@ -1,10 +1,10 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import { MAX_RECEIPT_PDF_BYTES } from '../../../shared/constants';
 import { proofSubmitMetaSchema } from '../../../shared/schemas';
 import { checkRateLimit, jsonError, type AppEnv } from '../../auth/middleware';
-import { attendees, events, exceptions, submissions } from '../../db/schema';
+import { events, exceptions, submissions } from '../../db/schema';
 import { resolveOccurrenceSnapshot } from '../../services/events';
 import { deleteStoredFile, storeReceipt } from '../../services/files';
 import { createNotification, enqueueJob, wakeSender } from '../../services/notify';
@@ -171,7 +171,13 @@ ticketActionRoutes.post('/tickets/:token/proof', async (c) => {
 
   if (hasFile) {
     const bytes = new Uint8Array(await fileEntry.arrayBuffer());
-    const stored = await storeReceipt(c.env.FILES, db, bytes, ev.endAt);
+    const exc = await db
+      .select()
+      .from(exceptions)
+      .where(and(eq(exceptions.eventId, ev.id), eq(exceptions.occurrenceKey, sub.occurrenceKey)))
+      .get();
+    const resolvedOcc = resolveOccurrenceSnapshot(ev, exc, sub.occurrenceKey);
+    const stored = await storeReceipt(c.env.FILES, db, bytes, resolvedOcc.endAt);
     if (!stored.ok) {
       if (stored.code === 'STORAGE_FULL' && meta.output.txRef) {
         warning = 'File storage is full, so only your transaction reference was saved.';
@@ -315,73 +321,100 @@ ticketActionRoutes.post('/tickets/:token/cancel', async (c) => {
   if (now >= resolved.startAt) {
     return jsonError(c, 409, 'CONFLICT', 'You cannot cancel after the event has started.');
   }
-  if (sub.status === 'cancelled' || sub.status === 'expired') {
+  const holdExpired =
+    sub.status === 'pending_payment' && sub.holdExpiresAt !== null && sub.holdExpiresAt <= now;
+  if (sub.status === 'cancelled' || sub.status === 'expired' || holdExpired) {
     return jsonError(c, 409, 'CONFLICT', 'This registration is already closed.');
   }
 
-  const refundFlagExpr = sql<boolean>`CASE
-    WHEN ${submissions.refundToArrange} = 1 OR (${submissions.status} IN ('confirmed', 'proof_submitted') AND ${submissions.feeKobo} > 0)
-    THEN 1
-    ELSE 0
-  END`;
-  const liveStatuses = ['pending_payment', 'proof_submitted', 'confirmed'];
+  const attendeeId = typeof body.attendeeId === 'string' ? body.attendeeId.trim() : '';
 
-  if (body.attendeeId) {
-    await db
-      .update(attendees)
-      .set({ cancelledAt: now, updatedAt: now })
-      .where(
-        and(
-          eq(attendees.id, body.attendeeId),
-          eq(attendees.submissionId, sub.id),
-          isNull(attendees.cancelledAt),
-        ),
+  if (attendeeId) {
+    const [attRes, subRes] = await c.env.DB.batch<{ status: string }>([
+      c.env.DB.prepare(
+        `UPDATE attendees
+         SET cancelled_at = ?, updated_at = ?
+         WHERE id = ?
+           AND submission_id = ?
+           AND cancelled_at IS NULL
+           AND EXISTS (
+             SELECT 1 FROM submissions
+             WHERE id = ?
+               AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
+               AND NOT (status = 'pending_payment' AND hold_expires_at IS NOT NULL AND hold_expires_at <= ?)
+           )`,
+      ).bind(now, now, attendeeId, sub.id, sub.id, now),
+      c.env.DB.prepare(
+        `UPDATE submissions
+         SET status = CASE
+               WHEN (SELECT COUNT(*) FROM attendees a WHERE a.submission_id = submissions.id AND a.cancelled_at IS NULL) = 0
+               THEN 'cancelled'
+               ELSE status
+             END,
+             refund_to_arrange = CASE
+               WHEN status IN ('confirmed', 'proof_submitted') AND fee_kobo > 0 THEN 1
+               ELSE refund_to_arrange
+             END,
+             total_due_kobo = CASE
+               WHEN status = 'confirmed' THEN total_due_kobo
+               ELSE (SELECT COUNT(*) FROM attendees a WHERE a.submission_id = submissions.id AND a.cancelled_at IS NULL) * fee_kobo
+             END,
+             updated_at = ?
+         WHERE id = ?
+           AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
+           AND NOT (status = 'pending_payment' AND hold_expires_at IS NOT NULL AND hold_expires_at <= ?)
+           AND EXISTS (
+             SELECT 1 FROM attendees
+             WHERE id = ? AND submission_id = ? AND cancelled_at = ? AND updated_at = ?
+           )
+         RETURNING status`,
+      ).bind(now, sub.id, now, attendeeId, sub.id, now, now),
+    ]);
+    if (!attRes?.meta?.changes || !subRes?.meta?.changes) {
+      return jsonError(
+        c,
+        409,
+        'CONFLICT',
+        'This attendee or registration is already cancelled or expired. Reload and try again.',
       );
-
-    const activeLeft = await db
-      .select({ count: sql<number>`count(*)` })
-      .from(attendees)
-      .where(and(eq(attendees.submissionId, sub.id), isNull(attendees.cancelledAt)))
-      .get();
-    const remaining = Number(activeLeft?.count ?? 0);
-
-    if (remaining === 0) {
-      await db
-        .update(submissions)
-        .set({
-          status: 'cancelled',
-          refundToArrange: refundFlagExpr,
-          totalDueKobo: sub.status === 'confirmed' ? sub.totalDueKobo : 0,
-          updatedAt: now,
-        })
-        .where(and(eq(submissions.id, sub.id), inArray(submissions.status, liveStatuses)));
-    } else if (sub.status !== 'confirmed') {
-      await db
-        .update(submissions)
-        .set({
-          totalDueKobo: remaining * sub.feeKobo,
-          refundToArrange: refundFlagExpr,
-          updatedAt: now,
-        })
-        .where(and(eq(submissions.id, sub.id), inArray(submissions.status, liveStatuses)));
-    } else {
-      await db
-        .update(submissions)
-        .set({ refundToArrange: refundFlagExpr, updatedAt: now })
-        .where(and(eq(submissions.id, sub.id), inArray(submissions.status, liveStatuses)));
     }
-  } else {
-    await db
-      .update(submissions)
-      .set({ status: 'cancelled', refundToArrange: refundFlagExpr, updatedAt: now })
-      .where(and(eq(submissions.id, sub.id), inArray(submissions.status, liveStatuses)));
-    await db
-      .update(attendees)
-      .set({ cancelledAt: now, updatedAt: now })
-      .where(and(eq(attendees.submissionId, sub.id), isNull(attendees.cancelledAt)));
+    return c.json({ ok: true, status: subRes.results?.[0]?.status ?? sub.status });
   }
 
-  return c.json({ ok: true });
+  const [subRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE submissions
+       SET status = 'cancelled',
+           refund_to_arrange = CASE
+             WHEN status IN ('confirmed', 'proof_submitted') AND fee_kobo > 0 THEN 1
+             ELSE refund_to_arrange
+           END,
+           updated_at = ?
+       WHERE id = ?
+         AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
+         AND NOT (status = 'pending_payment' AND hold_expires_at IS NOT NULL AND hold_expires_at <= ?)`,
+    ).bind(now, sub.id, now),
+    c.env.DB.prepare(
+      `UPDATE attendees
+       SET cancelled_at = ?, updated_at = ?
+       WHERE submission_id = ?
+         AND cancelled_at IS NULL
+         AND EXISTS (
+           SELECT 1 FROM submissions
+           WHERE id = ? AND status = 'cancelled' AND updated_at = ?
+         )`,
+    ).bind(now, now, sub.id, sub.id, now),
+  ]);
+  if (!subRes?.meta?.changes) {
+    return jsonError(
+      c,
+      409,
+      'CONFLICT',
+      'This registration is already cancelled or expired. Reload and try again.',
+    );
+  }
+
+  return c.json({ ok: true, status: 'cancelled' });
 });
 
 // Claim a guest registration into the signed-in member's account (only if unclaimed)

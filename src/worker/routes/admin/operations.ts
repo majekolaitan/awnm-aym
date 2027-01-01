@@ -2,7 +2,6 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import {
   CATALOGUE_GZIP_LIMIT_BYTES,
-  DEFAULT_HOLD_HOURS,
   EMAIL_LIMIT_CODES,
   KV_TOTAL_LIMIT_BYTES,
 } from '../../../shared/constants';
@@ -22,7 +21,7 @@ import { utcDayKey } from '../../services/crypto';
 import { enqueueEmail, getDailyEmailCounts, renderEmailHtml } from '../../services/email';
 import { getKvBytesUsed } from '../../services/files';
 import { createNotification, refreshCatalogue, wakeSender } from '../../services/notify';
-import { resolveOccurrenceSnapshot } from '../../services/events';
+import { computeHoldExpiry, resolveOccurrenceSnapshot } from '../../services/events';
 
 export const operationAdminRoutes = new Hono<AppEnv>();
 
@@ -110,30 +109,42 @@ operationAdminRoutes.post('/events/:id/hide', async (c) => {
           .from(exceptions)
           .where(eq(exceptions.eventId, id));
         const excMap = new Map(excRows.map((ex) => [ex.occurrenceKey, ex]));
-        const holdDeadline = now + (ev.regHoldHours || DEFAULT_HOLD_HOURS) * 3600000;
 
-        const holdByOcc = new Map<string, number>();
+        const holdByOcc = new Map<string, number | null>();
         for (const s of pendingSubs) {
           if (!holdByOcc.has(s.occurrenceKey)) {
-            const occStart = resolveOccurrenceSnapshot(
+            const resolved = resolveOccurrenceSnapshot(
               ev,
               excMap.get(s.occurrenceKey),
               s.occurrenceKey,
-            ).startAt;
-            holdByOcc.set(s.occurrenceKey, Math.min(occStart, holdDeadline));
+            );
+            holdByOcc.set(
+              s.occurrenceKey,
+              computeHoldExpiry({
+                now,
+                holdHours: ev.regHoldHours,
+                occStart: resolved.startAt,
+                occEnd: resolved.endAt,
+                closesAt: ev.recurrenceJson ? resolved.startAt : ev.regClosesAt,
+              }),
+            );
           }
         }
 
         const holdMapJson = JSON.stringify(Object.fromEntries(holdByOcc));
         await c.env.DB.prepare(
           `UPDATE submissions
-           SET hold_expires_at = CAST(json_extract(?, '$."' || occurrence_key || '"') AS INTEGER),
+           SET hold_expires_at = CASE
+                 WHEN json_type(?, '$."' || occurrence_key || '"') = 'null' THEN NULL
+                 ELSE CAST(json_extract(?, '$."' || occurrence_key || '"') AS INTEGER)
+               END,
+               hold_reminded_at = NULL,
                updated_at = ?
            WHERE event_id = ?
              AND status = 'pending_payment'
-             AND json_extract(?, '$."' || occurrence_key || '"') IS NOT NULL`,
+             AND json_type(?, '$."' || occurrence_key || '"') IS NOT NULL`,
         )
-          .bind(holdMapJson, now, id, holdMapJson)
+          .bind(holdMapJson, holdMapJson, now, id, holdMapJson)
           .run();
       }
     }

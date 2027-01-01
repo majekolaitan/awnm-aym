@@ -94,6 +94,7 @@ export async function runRetentionSweep(db: AppDb, kv: KVNamespace, nowMs: numbe
     .where(
       and(
         isNotNull(events.flyerKey),
+        sql`${events.flyerKey} LIKE 'flyer/%'`,
         sql`(
           (${events.recurrenceJson} IS NULL AND ${events.endAt} < ${flyerCutoff})
           OR (${events.recurrenceJson} IS NOT NULL AND ${events.seriesEndDate} IS NOT NULL AND ${events.seriesEndDate} < ${flyerCutoffDate})
@@ -103,7 +104,7 @@ export async function runRetentionSweep(db: AppDb, kv: KVNamespace, nowMs: numbe
     .limit(10);
 
   for (const ev of oldFlyerEvents) {
-    if (!ev.flyerKey) continue;
+    if (!ev.flyerKey || !ev.flyerKey.startsWith('flyer/')) continue;
     await db
       .update(events)
       .set({ flyerKey: null, updatedAt: nowMs })

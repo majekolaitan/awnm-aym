@@ -56,6 +56,13 @@ export const recurrenceRuleSchema = v.object({
   count: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(MAX_SERIES_COUNT))),
 });
 
+export const flyerKeySchema = v.pipe(
+  v.string(),
+  v.trim(),
+  v.maxLength(120, 'Invalid flyer key.'),
+  v.regex(/^flyer\/[A-Za-z0-9_-]+\.jpg$/, 'Invalid flyer key.'),
+);
+
 export const reminderOffsetSchema = v.picklist(['7d', '1d', '3h', '1h']);
 
 export const registrationConfigInputSchema = v.object({
@@ -94,7 +101,7 @@ export const eventWriteSchema = v.object({
   onlineLink: v.pipe(v.string(), v.trim(), v.maxLength(500)),
   contactName: nonEmptyTrimmed(2, 100, 'Contact name'),
   contactPhone: phoneInputSchema,
-  flyerKey: v.nullable(v.string()),
+  flyerKey: v.nullable(flyerKeySchema),
   recurrence: v.nullable(recurrenceRuleSchema),
   reminders: v.array(reminderOffsetSchema),
   notifyMembers: v.boolean(),

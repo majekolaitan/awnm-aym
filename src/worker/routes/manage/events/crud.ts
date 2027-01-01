@@ -40,6 +40,7 @@ import {
   insertEventFamilyWithRetry,
   planWholeSeriesScheduleMigration,
   validateEventDomain,
+  validateFlyerKey,
 } from './helpers';
 
 export const eventCrudRoutes = new Hono<AppEnv>();
@@ -95,6 +96,11 @@ eventCrudRoutes.post('/events', async (c) => {
     return jsonError(c, 400, 'VALIDATION_ERROR', domain.message, domain.fields);
   }
   const { contactPhone, feeKobo } = domain;
+
+  const flyerCheck = await validateFlyerKey(db, input.flyerKey);
+  if (!flyerCheck.ok) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', flyerCheck.message, flyerCheck.fields);
+  }
 
   const now = Date.now();
   const familyId = randomId('fam');
@@ -237,6 +243,11 @@ eventCrudRoutes.put('/events/:id', async (c) => {
     return jsonError(c, 400, 'VALIDATION_ERROR', domain.message, domain.fields);
   }
   const { contactPhone, feeKobo } = domain;
+
+  const flyerCheck = await validateFlyerKey(db, input.flyerKey, existing.flyerKey);
+  if (!flyerCheck.ok) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', flyerCheck.message, flyerCheck.fields);
+  }
 
   const fam = await db
     .select()

@@ -7,7 +7,7 @@ import { attendees, exceptions, submissions, type events } from '../../../db/sch
 import { writeAudit } from '../../../services/audit';
 import { enqueueEmail, renderEmailHtml } from '../../../services/email';
 import { createNotification, enqueueJob, wakeSender } from '../../../services/notify';
-import { resolveOccurrenceSnapshot } from '../../../services/events';
+import { computeHoldExpiry, resolveOccurrenceSnapshot } from '../../../services/events';
 import { hasActiveLeader, loadEventWithUnit, type AppDb } from '../shared';
 
 export const registrationActionRoutes = new Hono<AppEnv>();
@@ -73,7 +73,13 @@ async function applySubmissionAction(
       .where(and(eq(exceptions.eventId, ev.id), eq(exceptions.occurrenceKey, sub.occurrenceKey)))
       .get();
     const resolved = resolveOccurrenceSnapshot(ev, exc, sub.occurrenceKey);
-    newHold = Math.min(resolved.startAt, now + ev.regHoldHours * 60 * 60 * 1000);
+    newHold = computeHoldExpiry({
+      now,
+      holdHours: ev.regHoldHours,
+      occStart: resolved.startAt,
+      occEnd: resolved.endAt,
+      closesAt: ev.recurrenceJson ? resolved.startAt : ev.regClosesAt,
+    });
   }
   const holdExpired = isHoldExpired(sub, now);
 
@@ -189,6 +195,7 @@ async function applySubmissionAction(
            SET status = 'pending_payment',
                previous_status = ?,
                hold_expires_at = ?,
+               hold_reminded_at = NULL,
                reason_or_note = ?,
                updated_at = ?
            WHERE id = ? AND status = 'proof_submitted'`,
@@ -226,6 +233,7 @@ async function applySubmissionAction(
           `UPDATE submissions
            SET status = ?,
                hold_expires_at = ?,
+               hold_reminded_at = NULL,
                reason_or_note = ?,
                updated_at = ?
            WHERE id = ? AND status = 'confirmed'`,
@@ -299,6 +307,7 @@ async function applySubmissionAction(
           `UPDATE submissions
            SET status = 'pending_payment',
                hold_expires_at = ?,
+               hold_reminded_at = NULL,
                reason_or_note = ?,
                updated_at = ?
            WHERE id = ?

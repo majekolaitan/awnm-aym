@@ -9,7 +9,7 @@ import {
 } from '../../../../shared/format';
 import { expand } from '../../../../shared/recurrence';
 import type { eventExceptionWriteSchema } from '../../../../shared/schemas';
-import { eventFamilies, exceptions, submissions, type events } from '../../../db/schema';
+import { eventFamilies, exceptions, storedFiles, submissions, type events } from '../../../db/schema';
 import { writeAudit } from '../../../services/audit';
 import { randomCode } from '../../../services/crypto';
 import { mapPublicEvent } from '../../../services/events';
@@ -94,6 +94,29 @@ export function validateEventDomain(
     };
   }
   return { ok: true, contactPhone, feeKobo };
+}
+
+export async function validateFlyerKey(
+  db: AppDb,
+  nextFlyerKey: string | null,
+  currentFlyerKey?: string | null,
+): Promise<{ ok: true } | { ok: false; message: string; fields: Record<string, string> }> {
+  if (nextFlyerKey === null || nextFlyerKey === currentFlyerKey) {
+    return { ok: true };
+  }
+  const stored = await db
+    .select({ key: storedFiles.key })
+    .from(storedFiles)
+    .where(and(eq(storedFiles.key, nextFlyerKey), eq(storedFiles.kind, 'flyer')))
+    .get();
+  if (!stored) {
+    return {
+      ok: false,
+      message: 'Selected flyer image was not found. Please upload it again.',
+      fields: { flyerKey: 'Flyer image not found. Upload it again.' },
+    };
+  }
+  return { ok: true };
 }
 
 export async function insertEventFamilyWithRetry(
