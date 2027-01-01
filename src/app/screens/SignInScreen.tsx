@@ -176,7 +176,7 @@ export function SignInScreen() {
         </div>
 
         {import.meta.env.DEV && step === 'email' && (
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <div class="row-wrap">
             {[
               { label: 'Mission Admin', email: 'admin@awnm.test' },
               { label: 'District Leader', email: 'district@awnm.test' },

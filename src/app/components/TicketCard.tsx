@@ -32,6 +32,8 @@ export function TicketCard({
     (ticket.status === 'pending_payment' || ticket.status === 'proof_submitted');
   const hidden = ticket.eventStatus === 'hidden';
 
+  const locationLabel = [ticket.venue, ticket.town].filter(Boolean).join(', ');
+
   const handleSaveImage = async () => {
     setSavingImage(true);
     try {
@@ -51,8 +53,8 @@ export function TicketCard({
         <p class={`${styles.meta} tabular`}>
           {formatDateTime(ticket.startAt, 'Africa/Lagos', !ticket.allDay)}
         </p>
-        <p class={styles.meta}>{[ticket.venue, ticket.town].filter(Boolean).join(', ')}</p>
-        <p class={styles.meta}>{ticket.unitName}</p>
+        {locationLabel && <p class={styles.meta}>{locationLabel}</p>}
+        {ticket.unitName && <p class={styles.meta}>{ticket.unitName}</p>}
       </div>
 
       <div class={styles.tear} aria-hidden="true" />

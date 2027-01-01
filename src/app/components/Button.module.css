@@ -64,6 +64,22 @@
   font-size: var(--fs-sm);
 }
 
+@media (hover: hover) {
+  .primary:hover:not(:disabled),
+  .dangerFilled:hover:not(:disabled) {
+    opacity: 0.92;
+  }
+
+  .secondary:hover:not(:disabled),
+  .quiet:hover:not(:disabled) {
+    background: var(--primary-soft);
+  }
+
+  .danger:hover:not(:disabled) {
+    background: var(--danger-soft);
+  }
+}
+
 @media (min-width: 768px) {
   .autoWidth {
     width: auto;

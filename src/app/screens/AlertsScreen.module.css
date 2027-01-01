@@ -1,0 +1,30 @@
+.item {
+  display: block;
+  padding: var(--s3) 0;
+  border-bottom: 1px solid var(--line);
+  text-decoration: none;
+  color: var(--text);
+}
+
+.title {
+  font-weight: 600;
+}
+
+.titleUnread {
+  font-weight: 700;
+}
+
+.body {
+  font-size: var(--fs-sm);
+}
+
+.time {
+  font-size: var(--fs-xs);
+  margin-top: var(--s1);
+}
+
+@media (hover: hover) {
+  .item:hover {
+    background: var(--surface-2);
+  }
+}

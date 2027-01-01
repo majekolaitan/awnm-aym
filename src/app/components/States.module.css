@@ -1,6 +1,16 @@
+@keyframes pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
 .skeletonBox {
   background: var(--surface-2);
   border-radius: var(--r-badge);
+  animation: pulse 1.4s ease-in-out infinite;
 }
 
 .skelLg { height: 28px; width: 65%; }
@@ -59,6 +69,20 @@
   align-items: center;
   gap: var(--s2);
   min-width: 0;
+}
+
+.toastClose {
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  padding: var(--s1);
+  margin: calc(var(--s2) * -1) calc(var(--s2) * -1) calc(var(--s2) * -1) 0;
+  min-width: var(--touch);
+  min-height: var(--touch);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-control);
 }
 
 .toast {

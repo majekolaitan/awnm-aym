@@ -138,77 +138,7 @@ img {
   gap: var(--s1);
 }
 
-.turnstile-slot {
-  min-height: 65px;
-}
 
-.alert-item {
-  display: block;
-  padding: var(--s3) 0;
-  border-bottom: 1px solid var(--line);
-  text-decoration: none;
-  color: var(--text);
-}
-
-.alert-title {
-  font-weight: 600;
-}
-
-.alert-title-unread {
-  font-weight: 700;
-}
-
-.alert-body {
-  font-size: var(--fs-sm);
-}
-
-.alert-time {
-  font-size: var(--fs-xs);
-  margin-top: var(--s1);
-}
-
-.manage-row {
-  padding: var(--s3) 0;
-  border-bottom: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: var(--s2);
-}
-
-.manage-bank-row {
-  padding: var(--s3) 0;
-  border-bottom: 1px solid var(--line);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s2);
-}
-
-.manage-bank-name {
-  font-weight: 600;
-}
-
-.manage-proof-note {
-  color: var(--info);
-  font-weight: 700;
-  font-size: var(--fs-sm);
-}
-
-.manage-meta {
-  font-size: var(--fs-sm);
-}
-
-.toast-close {
-  background: transparent;
-  border: 0;
-  cursor: pointer;
-  padding: var(--s1);
-  min-width: var(--touch);
-  min-height: var(--touch);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
 
 .muted {
   color: var(--muted);

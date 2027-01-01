@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { getPublicConfig } from '../lib/api';
+import styles from './Turnstile.module.css';
 
 declare global {
   interface Window {
@@ -104,7 +105,7 @@ export function Turnstile({
 
   return (
     <div>
-      <div ref={ref} class="turnstile-slot" />
+      <div ref={ref} class={styles.slot} />
       {loadFailed && (
         <p class="muted" role="alert">
           Verification check could not load. Check your connection or disable content blockers and try again.

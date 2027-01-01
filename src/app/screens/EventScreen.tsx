@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
 import { CALENDAR_EXPORT_NOTICE } from '@shared/constants';
 import {
@@ -28,12 +29,20 @@ import styles from './EventScreen.module.css';
 function renderTextWithLinks(text: string): preact.ComponentChildren[] {
   const parts = text.split(/(https?:\/\/[^\s]+)/g);
   return parts.map((part, i) => {
-    if (/^https?:\/\//.test(part) && isValidHttpUrl(part)) {
-      return (
-        <a key={i} href={part} target="_blank" rel="noopener noreferrer">
-          {part}
-        </a>
-      );
+    if (/^https?:\/\//.test(part)) {
+      const match = /^(.*?)([.,;:!?)}\]]*)$/.exec(part);
+      const cleanUrl = match?.[1] ?? part;
+      const trailing = match?.[2] ?? '';
+      if (isValidHttpUrl(cleanUrl)) {
+        return (
+          <span key={i}>
+            <a href={cleanUrl} target="_blank" rel="noopener noreferrer">
+              {cleanUrl}
+            </a>
+            {trailing}
+          </span>
+        );
+      }
     }
     return <span key={i}>{part}</span>;
   });
@@ -64,6 +73,7 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
   const [calSheetOpen, setCalSheetOpen] = useState(false);
   const [shareSheetOpen, setShareSheetOpen] = useState(false);
   const [remindBusy, setRemindBusy] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
 
   const cachedSegments = useMemo(
     () => (catalogue?.events ?? []).filter((e) => e.code === code),
@@ -116,8 +126,7 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
     return list.find((o) => o.endAt >= now) ?? list[0] ?? null;
   }, [event, liveEvent, cachedPick.occurrence, requestedDate]);
 
-  useEffect(() => {
-    if (!code) return;
+  const loadEvent = useCallback(async (code: string, requestedDate?: string) => {
     let cancelled = false;
     setLiveEvent(null);
     setAvailability(null);
@@ -142,10 +151,12 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
         }
       }
     })();
-    return () => {
-      cancelled = true;
-    };
-  }, [code, requestedDate]);
+  }, [code, requestedDate, reloadTick]);
+
+  useEffect(() => {
+    if (!code) return;
+    void loadEvent(code, requestedDate);
+  }, [code, requestedDate, loadEvent]);
 
   const category = categories.find((c) => c.id === event?.categoryId);
   const unit = units.find((u) => u.id === event?.unitId);
@@ -269,7 +280,7 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
 
       <div class="container-reading stack-4">
         {loadError ? (
-          <ErrorState message={loadError} onRetry={() => window.location.reload()} />
+          <ErrorState message={loadError} onRetry={() => setReloadTick((n) => n + 1)} />
         ) : !event || !occurrence ? (
           <DetailSkeleton />
         ) : (
@@ -383,6 +394,9 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
               <h2>Contact</h2>
               <div>
                 <strong>{occurrence.contactName}</strong>
+                {occurrence.contactPhone && (
+                  <div class="muted tabular">{occurrence.contactPhone}</div>
+                )}
               </div>
               <div class={styles.actionRow}>
                 <LinkButton href={`tel:${occurrence.contactPhone}`} variant="secondary" compact>

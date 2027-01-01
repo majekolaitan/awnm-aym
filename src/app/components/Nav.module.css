@@ -44,7 +44,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  font-size: var(--fs-xs);
   font-weight: 800;
   border-bottom: 3px solid var(--sabbath);
   flex-shrink: 0;
@@ -132,6 +132,14 @@
 
 .sideRail {
   display: none;
+}
+
+@media (hover: hover) {
+  .iconBtn:hover,
+  .railItem:hover:not(.active),
+  .navItem:hover:not(.active) {
+    background: var(--surface-2);
+  }
 }
 
 @media (min-width: 768px) {

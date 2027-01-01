@@ -19,6 +19,7 @@ import { EventScreen } from './screens/EventScreen';
 import { FindTicketScreen } from './screens/FindTicketScreen';
 import { GuestManageScreen } from './screens/GuestManageScreen';
 import { MeScreen } from './screens/MeScreen';
+import { NotFoundScreen } from './screens/NotFoundScreen';
 import { PrivacyScreen } from './screens/PrivacyScreen';
 import { SignInScreen } from './screens/SignInScreen';
 import { TicketsScreen } from './screens/TicketsScreen';
@@ -140,7 +141,7 @@ function ShellLayout() {
             <Route path="/manage/events/:id/registrations" component={EventRegistrationsScreen} />
             <Route path="/manage/leaders" component={LeadersScreen} />
             <Route path="/admin" component={AdminScreen} />
-            <Route default component={CalendarScreen} />
+            <Route default component={NotFoundScreen} />
           </Router>
         </main>
       </div>

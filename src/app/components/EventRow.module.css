@@ -1,3 +1,9 @@
+@media (hover: hover) {
+  .row:hover {
+    background: var(--surface-2);
+  }
+}
+
 .row {
   display: flex;
   align-items: stretch;

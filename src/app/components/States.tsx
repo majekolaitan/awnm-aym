@@ -123,7 +123,7 @@ export function Toast({
         type="button"
         aria-label="Dismiss message"
         onClick={onDismiss}
-        class="toast-close"
+        class={styles.toastClose}
       >
         <Icon name="x" size={18} />
       </button>

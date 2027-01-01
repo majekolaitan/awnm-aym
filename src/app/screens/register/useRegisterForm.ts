@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { isAnyLeader } from '@shared/permissions';
 import type { AvailabilityInfo, PublicEvent, TicketSummary } from '@shared/types';
 import { useApp } from '../../context';
@@ -28,6 +28,12 @@ interface SavedRegDraft {
 
 export function useRegisterForm(code?: string) {
   const { profile, authLoading, units, showToast } = useApp();
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const retryLoad = useCallback(() => {
+    setReloadTick((n) => n + 1);
+  }, []);
+
   const { occParam, eventIdParam } = useMemo(() => {
     const p = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
     return { occParam: p.get('occ') || 'single', eventIdParam: p.get('eventId') || '' };
@@ -80,7 +86,7 @@ export function useRegisterForm(code?: string) {
         setLoadError(err instanceof Error ? err.message : 'Could not load event.');
       }
     })();
-  }, [code, occParam, eventIdParam]);
+  }, [code, occParam, eventIdParam, reloadTick]);
 
   // Restore unsent draft from IndexedDB only after auth finishes (poor-network resilience)
   useEffect(() => {
@@ -254,6 +260,7 @@ export function useRegisterForm(code?: string) {
     event,
     availability,
     loadError,
+    retryLoad,
     occDisplay,
     mode,
     handleModeChange,

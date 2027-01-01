@@ -86,15 +86,28 @@ export function AppProvider({
   const [extraUnitIds, setExtraUnitIdsState] = useState<string[]>(() => getExtraUnits());
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
-  const showToast = useCallback((text: string, tone: ToastMessage['tone'] = 'ok') => {
-    const id = Date.now();
-    setToast({ id, text, tone });
-    window.setTimeout(() => {
-      setToast((prev) => (prev && prev.id === id ? null : prev));
-    }, 4000);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
   }, []);
 
-  const dismissToast = useCallback(() => setToast(null), []);
+  const showToast = useCallback((text: string, tone: ToastMessage['tone'] = 'ok') => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    const id = Date.now();
+    const durationMs = Math.min(8000, Math.max(4000, text.length * 65));
+    setToast({ id, text, tone });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((prev) => (prev && prev.id === id ? null : prev));
+      toastTimerRef.current = null;
+    }, durationMs);
+  }, []);
 
   const refreshCatalogue = useCallback(async (force = false): Promise<CatalogueSnapshot | null> => {
     setCatalogueLoading((prev) => (catalogueRef.current ? prev : true));

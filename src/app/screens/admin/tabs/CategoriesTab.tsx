@@ -140,7 +140,8 @@ export function CategoriesTab({ categories, onChanged }: Props) {
             <CategoryTag name={cat.name} colour={cat.colour} />
             <div class={styles.rowActions}>
               <span class={`muted ${styles.rowMeta}`}>{cat.active ? 'Active' : 'Inactive'}</span>
-              <Button variant="secondary" compact onClick={() => openEditCategory(cat)}>
+              <Button variant="secondary" compact onClick={() => openEditCategory(cat)}
+                aria-label={`Edit ${cat.name}`}>
                 Edit
               </Button>
             </div>

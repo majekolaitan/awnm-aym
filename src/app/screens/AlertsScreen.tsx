@@ -6,6 +6,7 @@ import { useApp } from '../context';
 import { apiRequest } from '../lib/api';
 import { AppHeader } from '../components/Nav';
 import { EmptyState, ErrorState, ListSkeleton } from '../components/States';
+import styles from './AlertsScreen.module.css';
 
 export function AlertsScreen() {
   const { route } = useLocation();
@@ -56,10 +57,10 @@ export function AlertsScreen() {
         ) : (
           <div>
             {alerts.map((a) => (
-              <a key={a.id} href={a.link} class="alert-item">
-                <div class={a.unread ? 'alert-title-unread' : 'alert-title'}>{a.title}</div>
-                <div class="muted alert-body">{a.body}</div>
-                <div class="muted tabular alert-time">{formatDateTime(a.createdAt)}</div>
+              <a key={a.id} href={a.link} class={styles.item}>
+                <div class={a.unread ? styles.titleUnread : styles.title}>{a.title}</div>
+                <div class={`muted ${styles.body}`}>{a.body}</div>
+                <div class={`muted tabular ${styles.time}`}>{formatDateTime(a.createdAt)}</div>
               </a>
             ))}
           </div>

@@ -232,9 +232,10 @@ export function MeScreen() {
               </SelectInput>
             </Field>
             {churchId === 'other' && (
-              <Field id="me-church-other" label="Your church name">
+              <Field id="me-church-other" label="Your church name" required>
                 <TextInput
                   id="me-church-other"
+                  required
                   value={churchOther}
                   onInput={(e) => setChurchOther((e.currentTarget as HTMLInputElement).value)}
                 />

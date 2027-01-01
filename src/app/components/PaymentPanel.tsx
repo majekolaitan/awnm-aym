@@ -69,6 +69,7 @@ export function PaymentPanel({
               variant="secondary"
               compact
               onClick={() => void copyText(bank.accountNumber, 'acct')}
+              aria-label="Copy account number"
             >
               <Icon name={copiedField === 'acct' ? 'check' : 'copy'} size={16} />
               <span>{copiedField === 'acct' ? 'Copied' : 'Copy'}</span>
@@ -82,7 +83,8 @@ export function PaymentPanel({
           <div class={styles.label}>Payment reference (put in transfer narration)</div>
           <div class={styles.codeValue}>{paymentRef}</div>
         </div>
-        <Button variant="secondary" compact onClick={() => void copyText(paymentRef, 'ref')}>
+        <Button variant="secondary" compact onClick={() => void copyText(paymentRef, 'ref')}
+          aria-label="Copy payment reference">
           <Icon name={copiedField === 'ref' ? 'check' : 'copy'} size={16} />
           <span>{copiedField === 'ref' ? 'Copied' : 'Copy'}</span>
         </Button>

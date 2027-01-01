@@ -39,6 +39,12 @@
   border-color: var(--primary);
 }
 
+@media (hover: hover) {
+  .chip:hover:not(.chipActive) {
+    background: var(--surface-2);
+  }
+}
+
 .countBar {
   padding: var(--s2) var(--s4);
   font-size: var(--fs-sm);

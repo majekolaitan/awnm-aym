@@ -88,6 +88,7 @@ export default function LeadersScreen() {
           title: title || undefined,
         }),
       });
+      showToast(`Will be assigned as: ${roleLabel(roleForUnit(u))}`);
       setEmail('');
       setTitle('');
       if (res.immediate) {
@@ -231,6 +232,7 @@ export default function LeadersScreen() {
                     <div>
                       <strong>{a.name || a.email}</strong>
                       <div class={`muted ${styles.meta}`}>
+                        {a.name && a.email ? `${a.email} · ` : ''}
                         {roleLabel(a.role)} · {a.unitName}
                         {a.title ? ` (${a.title})` : ''}
                       </div>

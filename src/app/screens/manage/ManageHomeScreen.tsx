@@ -10,8 +10,9 @@ import { Button, LinkButton } from '../../components/Button';
 import { Field, TextInput } from '../../components/Field';
 import { Icon } from '../../components/Icon';
 import { AppHeader } from '../../components/Nav';
-import { Sheet } from '../../components/Sheet';
+import { Sheet } from '../..//components/Sheet';
 import { EmptyState, ErrorState, ListSkeleton } from '../../components/States';
+import styles from './ManageHomeScreen.module.css';
 
 interface ManagedUnitItem {
   id: string;
@@ -122,17 +123,17 @@ export default function ManageHomeScreen() {
                 />
               ) : (
                 data.events.map((ev) => (
-                  <div key={ev.id} class="manage-row">
+                  <div key={ev.id} class={styles.row}>
                     <div class="row-wrap">
                       <strong>{ev.title}</strong>
                       <EventStatusBadge status={ev.status} />
                       {ev.pendingProofCount > 0 && (
-                        <span class="manage-proof-note">
+                        <span class={styles.proofNote}>
                           {ev.pendingProofCount} proof to review
                         </span>
                       )}
                     </div>
-                    <div class="muted tabular manage-meta">
+                    <div class={`muted tabular ${styles.meta}`}>
                       {formatDateTime(ev.startAt, 'Africa/Lagos', !ev.allDay)}
                     </div>
                     <div class="row-wrap">
@@ -162,17 +163,17 @@ export default function ManageHomeScreen() {
                   Mission admin access for units with no active leader or marked inactive.
                 </p>
                 {data.orphanedEvents!.map((ev) => (
-                  <div key={ev.id} class="manage-row">
+                  <div key={ev.id} class={styles.row}>
                     <div class="row-wrap">
                       <strong>{ev.title}</strong>
                       <EventStatusBadge status={ev.status} />
                       {ev.pendingProofCount > 0 && (
-                        <span class="manage-proof-note">
+                        <span class={styles.proofNote}>
                           {ev.pendingProofCount} proof to review
                         </span>
                       )}
                     </div>
-                    <div class="muted tabular manage-meta">
+                    <div class={`muted tabular ${styles.meta}`}>
                       {ev.unitName}
                       {ev.unitActive ? ' (no active leader)' : ' (inactive unit)'} ·{' '}
                       {formatDateTime(ev.startAt, 'Africa/Lagos', !ev.allDay)}
@@ -203,10 +204,10 @@ export default function ManageHomeScreen() {
                 Used to prefill new paid events. Editing here does not change already-published events.
               </p>
               {data.units.map((u) => (
-                <div key={u.id} class="manage-bank-row">
+                <div key={u.id} class={styles.bankRow}>
                   <div>
-                    <div class="manage-bank-name">{u.name}</div>
-                    <div class="muted manage-meta">
+                    <div class={styles.bankName}>{u.name}</div>
+                    <div class={`muted ${styles.meta}`}>
                       {u.bank ? `${u.bank.bankName} · ${u.bank.accountNumber}` : 'No saved account'}
                     </div>
                   </div>

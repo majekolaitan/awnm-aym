@@ -1,0 +1,31 @@
+.row {
+  padding: var(--s3) 0;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.bankRow {
+  padding: var(--s3) 0;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
+.bankName {
+  font-weight: 600;
+}
+
+.proofNote {
+  color: var(--info);
+  font-weight: 700;
+  font-size: var(--fs-sm);
+  text-decoration: underline;
+}
+
+.meta {
+  font-size: var(--fs-sm);
+}

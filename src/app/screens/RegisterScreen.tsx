@@ -18,7 +18,7 @@ export default function RegisterScreen({ code }: { code?: string }) {
       <div>
         <AppHeader backHref="/" title="Register" />
         <div class="container-form">
-          <ErrorState message={reg.loadError} onRetry={() => window.location.reload()} />
+          <ErrorState message={reg.loadError} onRetry={reg.retryLoad} />
         </div>
       </div>
     );
