@@ -1,15 +1,89 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
+import { MAX_RECEIPT_PDF_BYTES } from '../../../shared/constants';
 import { proofSubmitMetaSchema } from '../../../shared/schemas';
-import { jsonError, type AppEnv } from '../../auth/middleware';
+import { checkRateLimit, jsonError, type AppEnv } from '../../auth/middleware';
 import { attendees, events, exceptions, submissions } from '../../db/schema';
 import { resolveOccurrenceSnapshot } from '../../services/events';
-import { storeReceipt } from '../../services/files';
+import { deleteStoredFile, storeReceipt } from '../../services/files';
 import { createNotification, enqueueJob, wakeSender } from '../../services/notify';
 import { verifyToken } from '../../services/tokens';
 
 export const ticketActionRoutes = new Hono<AppEnv>();
+
+const MAX_PROOF_BODY_BYTES = MAX_RECEIPT_PDF_BYTES + 64 * 1024;
+const PROOF_RATE_LIMIT = 5;
+const PROOF_RATE_WINDOW_MS = 60 * 60 * 1000;
+
+async function parseBoundedFormData(
+  req: Request,
+  maxBytes: number,
+): Promise<
+  | { ok: true; formData: FormData }
+  | { ok: false; status: 400 | 413; message: string }
+> {
+  const lenHeader = req.headers.get('Content-Length');
+  if (lenHeader !== null) {
+    const len = Number(lenHeader);
+    if (!Number.isFinite(len) || len < 0) {
+      return { ok: false, status: 400, message: 'Invalid upload size.' };
+    }
+    if (len > maxBytes) {
+      return {
+        ok: false,
+        status: 413,
+        message: 'Upload is too large. Receipts must be 500 KB or smaller.',
+      };
+    }
+  }
+
+  const contentType = req.headers.get('Content-Type') || '';
+  if (!contentType.toLowerCase().includes('multipart/form-data')) {
+    return { ok: false, status: 400, message: 'Expected a multipart form upload.' };
+  }
+
+  const body = req.body;
+  if (!body) {
+    return { ok: false, status: 400, message: 'Missing form data.' };
+  }
+
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      return {
+        ok: false,
+        status: 413,
+        message: 'Upload is too large. Receipts must be 500 KB or smaller.',
+      };
+    }
+    chunks.push(value);
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  try {
+    const formData = await new Request(req.url, {
+      method: req.method,
+      headers: { 'Content-Type': contentType },
+      body: merged,
+    }).formData();
+    return { ok: true, formData };
+  } catch {
+    return { ok: false, status: 400, message: 'Invalid form upload.' };
+  }
+}
 
 // Upload payment proof (proof or manage token only; view QR token rejected)
 ticketActionRoutes.post('/tickets/:token/proof', async (c) => {
@@ -46,7 +120,26 @@ ticketActionRoutes.post('/tickets/:token/proof', async (c) => {
     return jsonError(c, 409, 'CONFLICT', 'Payment proof cannot be uploaded for this status.');
   }
 
-  const formData = await c.req.formData();
+  const rl = await checkRateLimit(
+    db,
+    `proof_upload:${sub.id}`,
+    PROOF_RATE_LIMIT,
+    PROOF_RATE_WINDOW_MS,
+  );
+  if (!rl.allowed) {
+    return jsonError(
+      c,
+      429,
+      'RATE_LIMITED',
+      'Too many proof uploads for this registration. Try again later.',
+    );
+  }
+
+  const parsedForm = await parseBoundedFormData(c.req.raw, MAX_PROOF_BODY_BYTES);
+  if (!parsedForm.ok) {
+    return jsonError(c, parsedForm.status, 'VALIDATION_ERROR', parsedForm.message);
+  }
+  const formData = parsedForm.formData;
   const senderNameRaw = String(formData.get('senderName') ?? '');
   const txRefRaw = String(formData.get('txRef') ?? '');
   const fileEntry = formData.get('receipt');
@@ -66,6 +159,12 @@ ticketActionRoutes.post('/tickets/:token/proof', async (c) => {
     );
   }
 
+  if (hasFile && fileEntry.size > MAX_RECEIPT_PDF_BYTES) {
+    return jsonError(c, 413, 'VALIDATION_ERROR', 'Receipt file must be 500 KB or smaller.');
+  }
+
+  const previousReceiptKey = sub.receiptKey;
+  let newlyUploadedKey: string | null = null;
   let receiptKey = sub.receiptKey;
   let receiptContentType = sub.receiptContentType;
   let warning: string | null = null;
@@ -85,22 +184,54 @@ ticketActionRoutes.post('/tickets/:token/proof', async (c) => {
         );
       }
     } else {
+      newlyUploadedKey = stored.key;
       receiptKey = stored.key;
       receiptContentType = stored.contentType;
     }
   }
 
-  await db
-    .update(submissions)
-    .set({
-      status: 'proof_submitted',
-      senderName: meta.output.senderName,
-      txRef: meta.output.txRef || null,
+  const updateRes = await c.env.DB.prepare(
+    `UPDATE submissions
+     SET status = 'proof_submitted',
+         sender_name = ?,
+         tx_ref = ?,
+         receipt_key = ?,
+         receipt_content_type = ?,
+         updated_at = ?
+     WHERE id = ?
+       AND (
+         status = 'proof_submitted'
+         OR (status = 'pending_payment' AND (hold_expires_at IS NULL OR hold_expires_at > ?))
+       )
+       AND receipt_key IS ?`,
+  )
+    .bind(
+      meta.output.senderName,
+      meta.output.txRef || null,
       receiptKey,
       receiptContentType,
-      updatedAt: now,
-    })
-    .where(eq(submissions.id, sub.id));
+      now,
+      sub.id,
+      now,
+      previousReceiptKey,
+    )
+    .run();
+
+  if (!updateRes.meta.changes) {
+    if (newlyUploadedKey) {
+      await deleteStoredFile(c.env.FILES, db, newlyUploadedKey);
+    }
+    return jsonError(
+      c,
+      409,
+      'CONFLICT',
+      'This registration was updated by someone else. Reload and try again.',
+    );
+  }
+
+  if (newlyUploadedKey && previousReceiptKey && previousReceiptKey !== newlyUploadedKey) {
+    await deleteStoredFile(c.env.FILES, db, previousReceiptKey);
+  }
 
   await createNotification(db, {
     audienceType: 'unit_leaders',

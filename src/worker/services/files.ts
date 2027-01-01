@@ -147,10 +147,13 @@ export async function deleteStoredFile(
   db: AppDb,
   key: string,
 ): Promise<void> {
-  const existing = await db.select().from(storedFiles).where(eq(storedFiles.key, key)).get();
+  const deleted = await db
+    .delete(storedFiles)
+    .where(eq(storedFiles.key, key))
+    .returning({ sizeBytes: storedFiles.sizeBytes })
+    .get();
   await kv.delete(key);
-  if (existing) {
-    await db.delete(storedFiles).where(eq(storedFiles.key, key));
-    await adjustKvBytes(db, -existing.sizeBytes);
+  if (deleted) {
+    await adjustKvBytes(db, -deleted.sizeBytes);
   }
 }

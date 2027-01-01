@@ -34,7 +34,7 @@ export type AppEnv = {
 
 export function jsonError(
   c: Context<AppEnv>,
-  status: 400 | 401 | 403 | 404 | 409 | 429 | 503 | 500,
+  status: 400 | 401 | 403 | 404 | 409 | 413 | 429 | 503 | 500,
   code: ErrorCode,
   message: string,
   fields?: Record<string, string>,
