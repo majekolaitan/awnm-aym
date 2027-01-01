@@ -6,7 +6,7 @@ import type { NotificationPrefs } from '@shared/types';
 import { useApp } from '../context';
 import { apiRequest } from '../lib/api';
 import { isIosDevice, isStandalonePwa, subscribeToPush } from '../lib/push';
-import { Button } from '../components/Button';
+import { Button, LinkButton } from '../components/Button';
 import { Checkbox, Field, SelectInput, TextInput } from '../components/Field';
 import { AppHeader } from '../components/Nav';
 import { ConfirmDialog } from '../components/Sheet';
@@ -14,7 +14,15 @@ import { Banner, ErrorState } from '../components/States';
 
 export function MeScreen() {
   const { route } = useLocation();
-  const { profile, authLoading, units, refreshProfile, signOut, showToast } = useApp();
+  const {
+    profile,
+    authLoading,
+    units,
+    refreshProfile,
+    patchProfilePreferences,
+    signOut,
+    showToast,
+  } = useApp();
 
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
@@ -89,6 +97,7 @@ export function MeScreen() {
     setPrefs(next);
     try {
       await apiRequest('/api/me', { method: 'PATCH', body: JSON.stringify(next) });
+      patchProfilePreferences(next);
       showToast('Notification settings updated.');
     } catch {
       setPrefs(prev);
@@ -129,16 +138,12 @@ export function MeScreen() {
           <p class="muted">
             Sign in to sync tickets across devices, register groups, and receive in-app alerts.
           </p>
-          <a href="/sign-in">
-            <Button variant="primary" fullWidth>
-              Sign in
-            </Button>
-          </a>
-          <a href="/find-ticket">
-            <Button variant="secondary" fullWidth>
-              Find my ticket
-            </Button>
-          </a>
+          <LinkButton href="/sign-in" variant="primary" fullWidth>
+            Sign in
+          </LinkButton>
+          <LinkButton href="/find-ticket" variant="secondary" fullWidth>
+            Find my ticket
+          </LinkButton>
           {isIosDevice() && !isStandalonePwa() && (
             <Banner tone="info" icon="bell">
               On iPhone or iPad, tap Share then Add to Home Screen to install and receive reminders.
@@ -265,18 +270,14 @@ export function MeScreen() {
               </div>
             ))}
             {isAnyLeader(profile.assignments, profile.isSuperAdmin) && (
-              <a href="/manage">
-                <Button variant="secondary" fullWidth>
-                  Open Manage
-                </Button>
-              </a>
+              <LinkButton href="/manage" variant="secondary" fullWidth>
+                Open Manage
+              </LinkButton>
             )}
             {isMissionAdmin(profile.assignments, profile.isSuperAdmin) && (
-              <a href="/admin">
-                <Button variant="secondary" fullWidth>
-                  Open Admin
-                </Button>
-              </a>
+              <LinkButton href="/admin" variant="secondary" fullWidth>
+                Open Admin
+              </LinkButton>
             )}
           </section>
         )}

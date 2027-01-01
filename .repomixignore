@@ -1,6 +1,9 @@
 docs/*
 package-lock.json
-public/*
+public/icons/icon-maskable.svg
+public/icons/icon.svg
+public/icons/og-default.svg
+
 *.tsbuildinfo
 migrations/*
 scripts/seed-local.sql

@@ -1,4 +1,10 @@
-import { catDataAttr, formatTimeOnly, getEventPath } from '@shared/format';
+import {
+  catDataAttr,
+  formatDateTime,
+  formatTimeOnly,
+  getEventPath,
+  toZoneDate,
+} from '@shared/format';
 import type { Category, EventOccurrence, Unit } from '@shared/types';
 import { EventStatusBadge } from './Badge';
 import styles from './EventRow.module.css';
@@ -19,6 +25,14 @@ export function EventRow({
   const where = occurrence.onlineOnly
     ? 'Online'
     : [occurrence.venue, occurrence.town].filter(Boolean).join(', ');
+  const timeLabel = formatTimeOnly(occurrence.startAt, occurrence.allDay, occurrence.timezone);
+  let datePrefix = '';
+  if (showDate) {
+    const currentYear = toZoneDate(Date.now(), occurrence.timezone).getFullYear();
+    const occYear = toZoneDate(occurrence.startAt, occurrence.timezone).getFullYear();
+    const fullDate = formatDateTime(occurrence.startAt, occurrence.timezone, false);
+    datePrefix = `${occYear === currentYear ? fullDate.replace(` ${occYear}`, '') : fullDate} · `;
+  }
 
   return (
     <a href={href} class={styles.row} data-cat={catHex}>
@@ -26,8 +40,8 @@ export function EventRow({
       <div class={styles.content}>
         <div class={styles.metaTop}>
           <span class={`${styles.time} tabular`}>
-            {showDate ? `${occurrence.date} · ` : ''}
-            {formatTimeOnly(occurrence.startAt, occurrence.allDay, occurrence.timezone)}
+            {datePrefix}
+            {timeLabel}
           </span>
           {category && <span>{category.name}</span>}
           {occurrence.cancelled && <EventStatusBadge status="cancelled" />}

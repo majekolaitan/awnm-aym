@@ -6,7 +6,7 @@ import type { BankAccount, ManagedEvent } from '@shared/types';
 import { useApp } from '../../context';
 import { apiRequest } from '../../lib/api';
 import { EventStatusBadge } from '../../components/Badge';
-import { Button } from '../../components/Button';
+import { Button, LinkButton } from '../../components/Button';
 import { Field, TextInput } from '../../components/Field';
 import { Icon } from '../../components/Icon';
 import { AppHeader } from '../../components/Nav';
@@ -90,28 +90,22 @@ export default function ManageHomeScreen() {
       <AppHeader
         title="Manage"
         rightAction={
-          <a href="/manage/events/new">
-            <Button variant="primary" compact>
-              <Icon name="plus" size={18} />
-              <span>New event</span>
-            </Button>
-          </a>
+          <LinkButton href="/manage/events/new" variant="primary" compact>
+            <Icon name="plus" size={18} />
+            <span>New event</span>
+          </LinkButton>
         }
       />
 
       <div class="container-reading stack-6">
         <div class="row-wrap">
-          <a href="/manage/leaders">
-            <Button variant="secondary" compact>
-              Leaders
-            </Button>
-          </a>
+          <LinkButton href="/manage/leaders" variant="secondary" compact>
+            Leaders
+          </LinkButton>
           {admin && (
-            <a href="/admin">
-              <Button variant="secondary" compact>
-                Admin console
-              </Button>
-            </a>
+            <LinkButton href="/admin" variant="secondary" compact>
+              Admin console
+            </LinkButton>
           )}
         </div>
 
@@ -146,24 +140,18 @@ export default function ManageHomeScreen() {
                       {formatDateTime(ev.startAt, 'Africa/Lagos', !ev.allDay)}
                     </div>
                     <div class="row-wrap">
-                      <a href={`/manage/events/${ev.id}`}>
-                        <Button variant="secondary" compact>
-                          Edit
-                        </Button>
-                      </a>
+                      <LinkButton href={`/manage/events/${ev.id}`} variant="secondary" compact>
+                        Edit
+                      </LinkButton>
                       {ev.registration.enabled && (
-                        <a href={`/manage/events/${ev.id}/registrations`}>
-                          <Button variant="secondary" compact>
-                            Registrations
-                          </Button>
-                        </a>
+                        <LinkButton href={`/manage/events/${ev.id}/registrations`} variant="secondary" compact>
+                          Registrations
+                        </LinkButton>
                       )}
                       {ev.status === 'published' && (
-                        <a href={`/e/${ev.slug}-${ev.code}`}>
-                          <Button variant="quiet" compact>
-                            View page
-                          </Button>
-                        </a>
+                        <LinkButton href={`/e/${ev.slug}-${ev.code}`} variant="quiet" compact>
+                          View page
+                        </LinkButton>
                       )}
                     </div>
                   </div>
@@ -194,24 +182,18 @@ export default function ManageHomeScreen() {
                       {formatDateTime(ev.startAt, 'Africa/Lagos', !ev.allDay)}
                     </div>
                     <div class="row-wrap">
-                      <a href={`/manage/events/${ev.id}`}>
-                        <Button variant="secondary" compact>
-                          View / Hide
-                        </Button>
-                      </a>
+                      <LinkButton href={`/manage/events/${ev.id}`} variant="secondary" compact>
+                        View / Hide
+                      </LinkButton>
                       {ev.registration.enabled && (
-                        <a href={`/manage/events/${ev.id}/registrations`}>
-                          <Button variant="secondary" compact>
-                            Registrations
-                          </Button>
-                        </a>
+                        <LinkButton href={`/manage/events/${ev.id}/registrations`} variant="secondary" compact>
+                          Registrations
+                        </LinkButton>
                       )}
                       {ev.status === 'published' && (
-                        <a href={`/e/${ev.slug}-${ev.code}`}>
-                          <Button variant="quiet" compact>
-                            View page
-                          </Button>
-                        </a>
+                        <LinkButton href={`/e/${ev.slug}-${ev.code}`} variant="quiet" compact>
+                          View page
+                        </LinkButton>
                       )}
                     </div>
                   </div>

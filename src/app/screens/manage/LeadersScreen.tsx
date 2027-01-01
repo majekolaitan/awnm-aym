@@ -4,7 +4,7 @@ import { roleLabel } from '@shared/permissions';
 import type { LeaderRole, Unit } from '@shared/types';
 import { useApp } from '../../context';
 import { apiRequest } from '../../lib/api';
-import { Button } from '../../components/Button';
+import { Button, LinkButton } from '../../components/Button';
 import { Field, SelectInput, TextInput } from '../../components/Field';
 import { AppHeader } from '../../components/Nav';
 import { ConfirmDialog } from '../../components/Sheet';
@@ -205,15 +205,15 @@ export default function LeadersScreen() {
                         >
                           Copy link
                         </Button>
-                        <a
+                        <LinkButton
                           href={formatWhatsAppUrl('', `You are invited to lead on AY Events: ${inviteUrl}`)}
                           target="_blank"
                           rel="noopener noreferrer"
+                          variant="secondary"
+                          compact
                         >
-                          <Button variant="secondary" compact>
-                            WhatsApp
-                          </Button>
-                        </a>
+                          WhatsApp
+                        </LinkButton>
                       </div>
                     </div>
                   </Banner>
@@ -260,15 +260,15 @@ export default function LeadersScreen() {
                         <Button variant="secondary" compact onClick={() => void copyInvite(link)}>
                           Copy link
                         </Button>
-                        <a
+                        <LinkButton
                           href={formatWhatsAppUrl('', `You are invited to lead on AY Events: ${link}`)}
                           target="_blank"
                           rel="noopener noreferrer"
+                          variant="secondary"
+                          compact
                         >
-                          <Button variant="secondary" compact>
-                            WhatsApp
-                          </Button>
-                        </a>
+                          WhatsApp
+                        </LinkButton>
                         <Button variant="danger" compact onClick={() => setRevokeTarget(inv)}>
                           Revoke
                         </Button>

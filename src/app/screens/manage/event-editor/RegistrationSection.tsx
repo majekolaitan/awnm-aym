@@ -4,9 +4,10 @@ import type { EventFormState, UpdateForm } from './types';
 interface Props {
   form: EventFormState;
   updateForm: UpdateForm;
+  fieldErrors: Record<string, string>;
 }
 
-export function RegistrationSection({ form, updateForm }: Props) {
+export function RegistrationSection({ form, updateForm, fieldErrors }: Props) {
   return (
     <section class="stack-3">
       <h2>Registration</h2>
@@ -106,29 +107,37 @@ export function RegistrationSection({ form, updateForm }: Props) {
                   }
                 />
               </Field>
-              <Field id="ev-bname" label="Bank name" required>
+              <Field id="ev-bname" label="Bank name" required error={fieldErrors['bank.bankName']}>
                 <TextInput
                   id="ev-bname"
+                  invalid={Boolean(fieldErrors['bank.bankName'])}
                   value={form.bankName}
                   onInput={(e) =>
                     updateForm({ bankName: (e.currentTarget as HTMLInputElement).value })
                   }
                 />
               </Field>
-              <Field id="ev-baname" label="Account name" required>
+              <Field id="ev-baname" label="Account name" required error={fieldErrors['bank.accountName']}>
                 <TextInput
                   id="ev-baname"
+                  invalid={Boolean(fieldErrors['bank.accountName'])}
                   value={form.accountName}
                   onInput={(e) =>
                     updateForm({ accountName: (e.currentTarget as HTMLInputElement).value })
                   }
                 />
               </Field>
-              <Field id="ev-banum" label="Account number (10 digits)" required>
+              <Field
+                id="ev-banum"
+                label="Account number (10 digits)"
+                required
+                error={fieldErrors['bank.accountNumber']}
+              >
                 <TextInput
                   id="ev-banum"
                   inputMode="numeric"
                   maxLength={10}
+                  invalid={Boolean(fieldErrors['bank.accountNumber'])}
                   value={form.accountNumber}
                   onInput={(e) =>
                     updateForm({ accountNumber: (e.currentTarget as HTMLInputElement).value })

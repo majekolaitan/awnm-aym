@@ -1,6 +1,6 @@
 import { formatWhatsAppUrl } from '@shared/format';
 import type { PublicEvent, TicketSummary } from '@shared/types';
-import { Button } from '../../components/Button';
+import { LinkButton } from '../../components/Button';
 import { AppHeader } from '../../components/Nav';
 import { PaymentPanel } from '../../components/PaymentPanel';
 import { Banner } from '../../components/States';
@@ -37,25 +37,23 @@ export function RegistrationSuccess({ event, occ, result, tickets }: Props) {
         )}
 
         <div class="stack-3">
-          <a href={`/m/${result.manageToken}`}>
-            <Button variant="primary" fullWidth>
-              {result.status === 'pending_payment'
-                ? 'Upload payment proof'
-                : 'Manage registration'}
-            </Button>
-          </a>
-          <a
+          <LinkButton href={`/m/${result.manageToken}`} variant="primary" fullWidth>
+            {result.status === 'pending_payment'
+              ? 'Upload payment proof'
+              : 'Manage registration'}
+          </LinkButton>
+          <LinkButton
             href={formatWhatsAppUrl(
               '',
               `My ticket link for ${occ.title} (${result.paymentRef}): ${privateUrl}`,
             )}
             target="_blank"
             rel="noopener noreferrer"
+            variant="secondary"
+            fullWidth
           >
-            <Button variant="secondary" fullWidth>
-              Save private link to WhatsApp
-            </Button>
-          </a>
+            Save private link to WhatsApp
+          </LinkButton>
         </div>
 
         <p class="muted">

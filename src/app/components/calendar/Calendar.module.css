@@ -18,12 +18,22 @@
 }
 
 .daysGrid {
+  display: flex;
+  flex-direction: column;
+}
+
+.daysRow {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
 }
 
+.gridCell {
+  display: flex;
+}
+
 /* Note: 320px / 7 = 45.7px wide x 48px tall (WCAG 2.2 AA 24px min exception per Styling Guide §10) */
 .dayCell {
+  width: 100%;
   min-height: 48px;
   border: 0;
   background: transparent;

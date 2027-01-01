@@ -1,3 +1,4 @@
+import type { Ref } from 'preact';
 import { useState } from 'preact/hooks';
 import { formatDateRange } from '@shared/format';
 import type { ClashSummary } from '@shared/types';
@@ -10,16 +11,18 @@ export function ClashPanel({
   onChangeDate,
   onPublishAnyway,
   publishing,
+  panelRef,
 }: {
   summary: ClashSummary;
   onChangeDate: () => void;
   onPublishAnyway: () => void;
   publishing?: boolean;
+  panelRef?: Ref<HTMLElement>;
 }) {
   const [expanded, setExpanded] = useState(false);
 
   return (
-    <section class={styles.panel} role="alert">
+    <section ref={panelRef} tabIndex={-1} class={styles.panel} role="alert">
       <div class={styles.heading}>
         <Icon name="alertTriangle" size={20} />
         <span>Overlapping programmes found</span>
@@ -46,7 +49,12 @@ export function ClashPanel({
           <p>
             <strong>Below your unit:</strong> {summary.belowSummaryLabel}
           </p>
-          <Button variant="quiet" compact onClick={() => setExpanded((e) => !e)}>
+          <Button
+            variant="quiet"
+            compact
+            aria-expanded={expanded}
+            onClick={() => setExpanded((e) => !e)}
+          >
             <span>{expanded ? 'Hide list' : 'Show affected programmes'}</span>
           </Button>
           {expanded && (

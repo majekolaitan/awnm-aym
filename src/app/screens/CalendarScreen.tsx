@@ -135,6 +135,19 @@ export function CalendarScreen() {
   const [selY, selM] = parseDateKey(selectedDateKey);
   const monthZeroIdx = selM - 1;
 
+  const [todayY, todayM, todayD] = parseDateKey(todayKey);
+  const isCurrentPeriod = useMemo(() => {
+    if (view === 'agenda') return true;
+    if (view === 'month') return selY === todayY && selM === todayM;
+    const [sy, sm, sd] = parseDateKey(selectedDateKey);
+    const selUtc = Date.UTC(sy, sm - 1, sd);
+    const dow = new Date(selUtc).getUTCDay();
+    const sunUtc = selUtc - dow * 86400000;
+    const satUtc = sunUtc + 6 * 86400000;
+    const todayUtc = Date.UTC(todayY, todayM - 1, todayD);
+    return todayUtc >= sunUtc && todayUtc <= satUtc;
+  }, [view, selY, selM, selectedDateKey, todayY, todayM, todayD]);
+
   const isLeader = profile ? isAnyLeader(profile.assignments, profile.isSuperAdmin) : false;
 
   const categoriesById = useMemo(
@@ -206,7 +219,11 @@ export function CalendarScreen() {
   };
 
   const periodHeading =
-    view === 'week' ? formatWeekHeading(selectedDateKey) : formatMonthHeading(selY, monthZeroIdx);
+    view === 'agenda'
+      ? `Upcoming · Next ${agendaDays} days`
+      : view === 'week'
+        ? formatWeekHeading(selectedDateKey)
+        : formatMonthHeading(selY, monthZeroIdx);
   const prevLabel = view === 'week' ? 'Previous week' : 'Previous month';
   const nextLabel = view === 'week' ? 'Next week' : 'Next month';
 
@@ -232,6 +249,15 @@ export function CalendarScreen() {
           <span class={styles.monthTitle}>{periodHeading}</span>
           {view !== 'agenda' && (
             <div class={styles.navBtns}>
+              {!isCurrentPeriod && (
+                <Button
+                  variant="quiet"
+                  compact
+                  onClick={() => setSelectedDateKey(todayKey)}
+                >
+                  Today
+                </Button>
+              )}
               <button
                 type="button"
                 class={styles.navBtn}

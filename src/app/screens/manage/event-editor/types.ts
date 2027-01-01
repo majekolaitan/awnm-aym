@@ -1,10 +1,16 @@
 import {
+  APP_TIMEZONE,
   DEFAULT_GROUP_SIZE,
   DEFAULT_HOLD_HOURS,
   DEFAULT_REMINDERS,
   DEFAULT_SERIES_OPENS_DAYS,
 } from '@shared/constants';
-import { formatLocalDateTimeInput, parseLocalDateTimeInput } from '@shared/format';
+import {
+  formatLocalDateTimeInput,
+  lagosLocalToUtcMs,
+  parseLocalDateTimeInput,
+  toZoneDate,
+} from '@shared/format';
 import type {
   BankAccount,
   EventOccurrence,
@@ -102,53 +108,88 @@ export interface EventFormState {
 
 export type UpdateForm = (patch: Partial<EventFormState>) => void;
 
-export const INITIAL_FORM_STATE: EventFormState = {
-  unitId: '',
-  title: '',
-  categoryId: 'cat-ay-programme',
-  description: '',
-  startInput: '2027-01-09T16:00',
-  endInput: '2027-01-09T18:00',
-  timezone: 'Africa/Lagos',
-  allDay: false,
-  onlineOnly: false,
-  venue: '',
-  street: '',
-  town: '',
-  state: 'FCT',
-  onlineLink: '',
-  contactName: '',
-  contactPhone: '',
-  flyerKey: null,
+function getDefaultEventTimes(nowMs: number = Date.now()): {
+  startInput: string;
+  endInput: string;
+} {
+  const today = toZoneDate(nowMs, APP_TIMEZONE);
+  const daysUntilSat = (6 - today.getDay() + 7) % 7;
+  const targetUtc = new Date(
+    Date.UTC(today.getFullYear(), today.getMonth(), today.getDate() + daysUntilSat),
+  );
+  let startAt = lagosLocalToUtcMs(
+    targetUtc.getUTCFullYear(),
+    targetUtc.getUTCMonth() + 1,
+    targetUtc.getUTCDate(),
+    16,
+    0,
+  );
+  if (startAt <= nowMs) {
+    const nextWeekUtc = new Date(targetUtc.getTime() + 7 * 24 * 60 * 60 * 1000);
+    startAt = lagosLocalToUtcMs(
+      nextWeekUtc.getUTCFullYear(),
+      nextWeekUtc.getUTCMonth() + 1,
+      nextWeekUtc.getUTCDate(),
+      16,
+      0,
+    );
+  }
+  return {
+    startInput: formatLocalDateTimeInput(startAt),
+    endInput: formatLocalDateTimeInput(startAt + 2 * 60 * 60 * 1000),
+  };
+}
 
-  repeats: false,
-  freq: 'weekly',
-  interval: 1,
-  weekdays: [6],
-  dayOfMonth: 1,
-  nth: 1,
-  monthlyWeekday: 6,
-  endMode: 'never',
-  untilDate: '',
-  count: 12,
+export function createInitialFormState(nowMs: number = Date.now()): EventFormState {
+  const { startInput, endInput } = getDefaultEventTimes(nowMs);
+  return {
+    unitId: '',
+    title: '',
+    categoryId: 'cat-ay-programme',
+    description: '',
+    startInput,
+    endInput,
+    timezone: 'Africa/Lagos',
+    allDay: false,
+    onlineOnly: false,
+    venue: '',
+    street: '',
+    town: '',
+    state: 'FCT',
+    onlineLink: '',
+    contactName: '',
+    contactPhone: '',
+    flyerKey: null,
 
-  reminders: [...DEFAULT_REMINDERS],
-  notifyMembers: true,
+    repeats: false,
+    freq: 'weekly',
+    interval: 1,
+    weekdays: [6],
+    dayOfMonth: 1,
+    nth: 1,
+    monthlyWeekday: 6,
+    endMode: 'never',
+    untilDate: '',
+    count: 12,
 
-  regEnabled: false,
-  eligibility: 'public',
-  capacity: '',
-  regOpensInput: '',
-  regClosesInput: '',
-  feeNaira: '0',
-  holdHours: String(DEFAULT_HOLD_HOURS),
-  groupEnabled: true,
-  groupMaxSize: String(DEFAULT_GROUP_SIZE),
-  seriesOpensDays: String(DEFAULT_SERIES_OPENS_DAYS),
-  bankName: '',
-  accountName: '',
-  accountNumber: '',
-};
+    reminders: [...DEFAULT_REMINDERS],
+    notifyMembers: true,
+
+    regEnabled: false,
+    eligibility: 'public',
+    capacity: '',
+    regOpensInput: '',
+    regClosesInput: '',
+    feeNaira: '0',
+    holdHours: String(DEFAULT_HOLD_HOURS),
+    groupEnabled: true,
+    groupMaxSize: String(DEFAULT_GROUP_SIZE),
+    seriesOpensDays: String(DEFAULT_SERIES_OPENS_DAYS),
+    bankName: '',
+    accountName: '',
+    accountNumber: '',
+  };
+}
 
 export function managedEventToFormState(ev: ManagedEvent): EventFormState {
   return {

@@ -39,7 +39,11 @@ export default function EventEditorScreen({ id }: { id?: string }) {
           <DetailSkeleton />
         ) : (
           <>
-            {ed.error && <ErrorState message={ed.error} />}
+            {ed.error && (
+              <div ref={ed.errorRef} tabIndex={-1}>
+                <ErrorState message={ed.error} />
+              </div>
+            )}
 
             {ed.isPastPublished && (
               <Banner tone="neutral" icon="clock">
@@ -68,9 +72,10 @@ export default function EventEditorScreen({ id }: { id?: string }) {
 
             {ed.clashSummary && (
               <ClashPanel
+                panelRef={ed.clashRef}
                 summary={ed.clashSummary}
                 publishing={ed.saving}
-                onChangeDate={() => ed.setClashSummary(null)}
+                onChangeDate={ed.handleChangeDate}
                 onPublishAnyway={() => void ed.submitSave('published', true)}
               />
             )}
@@ -207,6 +212,7 @@ export default function EventEditorScreen({ id }: { id?: string }) {
             <LocationContactSection
               form={form}
               updateForm={updateForm}
+              fieldErrors={ed.fieldErrors}
               uploadingFlyer={ed.uploadingFlyer}
               onFlyerChange={ed.handleFlyerChange}
               locationOnly={isSingleOccEdit}
@@ -241,7 +247,11 @@ export default function EventEditorScreen({ id }: { id?: string }) {
                   )}
                 </section>
 
-                <RegistrationSection form={form} updateForm={updateForm} />
+                <RegistrationSection
+                  form={form}
+                  updateForm={updateForm}
+                  fieldErrors={ed.fieldErrors}
+                />
               </>
             )}
 

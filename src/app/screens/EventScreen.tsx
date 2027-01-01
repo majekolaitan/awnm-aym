@@ -18,7 +18,7 @@ import { useApp } from '../context';
 import { apiRequest } from '../lib/api';
 import { needsIosHomeScreenForPush, subscribeToPush } from '../lib/push';
 import { CategoryTag, EventStatusBadge } from '../components/Badge';
-import { Button } from '../components/Button';
+import { Button, LinkButton } from '../components/Button';
 import { Icon } from '../components/Icon';
 import { AppHeader } from '../components/Nav';
 import { Sheet } from '../components/Sheet';
@@ -338,12 +338,14 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
                 <span>Add to calendar</span>
               </Button>
               {isAdmin && (
-                <a href={`/manage/events/${encodeURIComponent(event.id)}`}>
-                  <Button variant="quiet" compact>
-                    <Icon name="shield" size={18} />
-                    <span>Manage / Hide</span>
-                  </Button>
-                </a>
+                <LinkButton
+                  href={`/manage/events/${encodeURIComponent(event.id)}`}
+                  variant="quiet"
+                  compact
+                >
+                  <Icon name="shield" size={18} />
+                  <span>Manage / Hide</span>
+                </LinkButton>
               )}
             </div>
 
@@ -360,24 +362,22 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
                 <strong>{occurrence.contactName}</strong>
               </div>
               <div class={styles.actionRow}>
-                <a href={`tel:${occurrence.contactPhone}`}>
-                  <Button variant="secondary" compact>
-                    <Icon name="phone" size={16} />
-                    <span>Call</span>
-                  </Button>
-                </a>
-                <a
+                <LinkButton href={`tel:${occurrence.contactPhone}`} variant="secondary" compact>
+                  <Icon name="phone" size={16} />
+                  <span>Call</span>
+                </LinkButton>
+                <LinkButton
                   href={formatWhatsAppUrl(
                     occurrence.contactPhone,
                     `Hello, I have a question about ${occurrence.title}.`,
                   )}
                   target="_blank"
                   rel="noopener noreferrer"
+                  variant="secondary"
+                  compact
                 >
-                  <Button variant="secondary" compact>
-                    <span>WhatsApp</span>
-                  </Button>
-                </a>
+                  <span>WhatsApp</span>
+                </LinkButton>
               </div>
             </section>
           </>
@@ -413,9 +413,12 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
               Closed
             </Button>
           ) : (
-            <a href={`/register/${event.code}?occ=${encodeURIComponent(occurrence.occurrenceKey)}&eventId=${encodeURIComponent(event.id)}`}>
-              <Button variant="primary">Register</Button>
-            </a>
+            <LinkButton
+              href={`/register/${event.code}?occ=${encodeURIComponent(occurrence.occurrenceKey)}&eventId=${encodeURIComponent(event.id)}`}
+              variant="primary"
+            >
+              Register
+            </LinkButton>
           )}
         </div>
       )}
@@ -428,25 +431,25 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
         {event && occurrence && (
           <div class="stack-3">
             <p class="muted">{CALENDAR_EXPORT_NOTICE}</p>
-            <a
+            <LinkButton
               href={`/api/events/${encodeURIComponent(event.code)}/calendar.ics?occ=${encodeURIComponent(occurrence.occurrenceKey)}`}
               download
+              variant="secondary"
+              fullWidth
             >
-              <Button variant="secondary" fullWidth>
-                Apple, Outlook &amp; others — this date (.ics)
-              </Button>
-            </a>
+              Apple, Outlook &amp; others — this date (.ics)
+            </LinkButton>
             {event.recurrence && (
-              <a
+              <LinkButton
                 href={`/api/events/${encodeURIComponent(event.code)}/calendar.ics?occ=all`}
                 download
+                variant="secondary"
+                fullWidth
               >
-                <Button variant="secondary" fullWidth>
-                  Apple, Outlook &amp; others — whole series (.ics)
-                </Button>
-              </a>
+                Apple, Outlook &amp; others — whole series (.ics)
+              </LinkButton>
             )}
-            <a
+            <LinkButton
               href={formatGoogleCalendarUrl({
                 title: occurrence.title,
                 startAt: occurrence.startAt,
@@ -457,11 +460,11 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
               })}
               target="_blank"
               rel="noopener noreferrer"
+              variant="secondary"
+              fullWidth
             >
-              <Button variant="secondary" fullWidth>
-                Google Calendar (this date)
-              </Button>
-            </a>
+              Google Calendar (this date)
+            </LinkButton>
           </div>
         )}
       </Sheet>
@@ -469,18 +472,18 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
       <Sheet open={shareSheetOpen} title="Share event" onClose={() => setShareSheetOpen(false)}>
         {occurrence && (
           <div class="stack-3">
-            <a
+            <LinkButton
               href={formatWhatsAppUrl(
                 '',
                 `${occurrence.title}\n${formatDateTime(occurrence.startAt, 'Africa/Lagos', !occurrence.allDay)}\n${locText}\n${window.location.href}`,
               )}
               target="_blank"
               rel="noopener noreferrer"
+              variant="primary"
+              fullWidth
             >
-              <Button variant="primary" fullWidth>
-                Share on WhatsApp
-              </Button>
-            </a>
+              Share on WhatsApp
+            </LinkButton>
             <Button variant="secondary" fullWidth onClick={() => void copyShareLink()}>
               <Icon name="copy" size={18} />
               <span>Copy link</span>

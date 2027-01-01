@@ -5,7 +5,7 @@ import type { RegistrationStatus } from '@shared/types';
 import { useApp } from '../../context';
 import { apiRequest } from '../../lib/api';
 import { RegistrationBadge } from '../../components/Badge';
-import { Button } from '../../components/Button';
+import { Button, LinkButton } from '../../components/Button';
 import { Field, SelectInput, TextInput } from '../../components/Field';
 import { Icon } from '../../components/Icon';
 import { AppHeader } from '../../components/Nav';
@@ -229,14 +229,12 @@ export default function EventRegistrationsScreen({ id }: { id?: string }) {
         backHref="/manage"
         title={title || 'Registrations'}
         rightAction={
-          id && (
-            <a href={csvUrl} download>
-              <Button variant="secondary" compact>
-                <Icon name="download" size={16} />
-                <span>CSV</span>
-              </Button>
-            </a>
-          )
+          id ? (
+            <LinkButton href={csvUrl} download variant="secondary" compact>
+              <Icon name="download" size={16} />
+              <span>CSV</span>
+            </LinkButton>
+          ) : undefined
         }
       />
 

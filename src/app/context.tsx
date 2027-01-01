@@ -1,7 +1,7 @@
 import { createContext } from 'preact';
 import { useCallback, useContext, useEffect, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
-import type { CatalogueSnapshot, Category, Profile, Unit } from '@shared/types';
+import type { CatalogueSnapshot, Category, NotificationPrefs, Profile, Unit } from '@shared/types';
 import { apiRequest } from './lib/api';
 import { loadCatalogueStaleWhileRevalidate } from './lib/catalogue';
 import {
@@ -32,6 +32,7 @@ export interface AppContextValue {
   profile: Profile | null;
   authLoading: boolean;
   refreshProfile: () => Promise<void>;
+  patchProfilePreferences: (preferences: NotificationPrefs) => void;
   signOut: () => Promise<void>;
 
   unreadAlerts: number;
@@ -119,6 +120,10 @@ export function AppProvider({
     } finally {
       setAuthLoading(false);
     }
+  }, []);
+
+  const patchProfilePreferences = useCallback((preferences: NotificationPrefs) => {
+    setProfile((prev) => (prev ? { ...prev, preferences } : prev));
   }, []);
 
   const refreshUnreadAlerts = useCallback(async () => {
@@ -238,6 +243,7 @@ export function AppProvider({
     profile,
     authLoading,
     refreshProfile,
+    patchProfilePreferences,
     signOut,
     unreadAlerts,
     refreshUnreadAlerts,

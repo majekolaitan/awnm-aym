@@ -4,7 +4,7 @@ import type { TicketSummary } from '@shared/types';
 import { useApp } from '../context';
 import { apiRequest } from '../lib/api';
 import { getSavedTickets, saveTickets } from '../lib/idb';
-import { Button } from '../components/Button';
+import { LinkButton } from '../components/Button';
 import { AppHeader } from '../components/Nav';
 import { EmptyState, ListSkeleton } from '../components/States';
 import { TicketCard } from '../components/TicketCard';
@@ -140,11 +140,9 @@ export function TicketsScreen() {
       <AppHeader
         title="Tickets"
         rightAction={
-          <a href="/find-ticket">
-            <Button variant="quiet" compact>
-              Find my ticket
-            </Button>
-          </a>
+          <LinkButton href="/find-ticket" variant="quiet" compact>
+            Find my ticket
+          </LinkButton>
         }
       />
 
@@ -166,13 +164,15 @@ export function TicketsScreen() {
                 t.status !== 'cancelled' &&
                 t.status !== 'expired' &&
                 (t.status !== 'confirmed' || Date.now() < t.startAt) && (
-                  <a href={`/m/${t.manageToken}`}>
-                    <Button variant={t.status === 'confirmed' ? 'secondary' : 'primary'} fullWidth>
-                      {t.status === 'confirmed'
-                        ? 'Manage registration'
-                        : 'Upload proof or manage'}
-                    </Button>
-                  </a>
+                  <LinkButton
+                    href={`/m/${t.manageToken}`}
+                    variant={t.status === 'confirmed' ? 'secondary' : 'primary'}
+                    fullWidth
+                  >
+                    {t.status === 'confirmed'
+                      ? 'Manage registration'
+                      : 'Upload proof or manage'}
+                  </LinkButton>
                 )}
             </div>
           ))

@@ -46,3 +46,12 @@
   display: flex;
   justify-content: center;
 }
+
+.sectionHeading {
+  padding: var(--s2) var(--s4);
+  background: var(--surface-2);
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--text);
+  border-bottom: 1px solid var(--line);
+}

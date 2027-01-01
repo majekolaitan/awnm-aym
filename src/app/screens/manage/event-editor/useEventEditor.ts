@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
 import { findClashes } from '@shared/clashes';
 import { formatLocalDateTimeInput } from '@shared/format';
@@ -12,8 +12,8 @@ import {
   buildClashCandidate,
   buildEventPayload,
   computeSeriesScopePatch,
+  createInitialFormState,
   FIELD_ERROR_FOCUS_MAP,
-  INITIAL_FORM_STATE,
   managedEventToFormState,
   type EventFormState,
   type SeriesEditScope,
@@ -25,7 +25,11 @@ function focusFirstFieldError(fields: Record<string, string>) {
   const firstKey = Object.keys(fields)[0];
   if (!firstKey) return;
   const elId = FIELD_ERROR_FOCUS_MAP[firstKey] || firstKey;
-  document.getElementById(elId)?.focus();
+  const el = document.getElementById(elId);
+  if (el) {
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.focus();
+  }
 }
 
 export function useEventEditor(id?: string) {
@@ -41,7 +45,7 @@ export function useEventEditor(id?: string) {
   const [preHideStatus, setPreHideStatus] = useState<ManagedEvent['preHideStatus']>(null);
   const [originalIsSeries, setOriginalIsSeries] = useState(false);
 
-  const [form, setForm] = useState<EventFormState>(INITIAL_FORM_STATE);
+  const [form, setForm] = useState<EventFormState>(() => createInitialFormState());
   const [uploadingFlyer, setUploadingFlyer] = useState(false);
 
   // Series editing scope ("This occurrence only" / "This and following")
@@ -60,6 +64,34 @@ export function useEventEditor(id?: string) {
   const [cancelReason, setCancelReason] = useState('');
   const [hideOpen, setHideOpen] = useState(false);
   const [hideReason, setHideReason] = useState('');
+
+  const clashRef = useRef<HTMLElement | null>(null);
+  const errorRef = useRef<HTMLDivElement | null>(null);
+  const [clashSeq, setClashSeq] = useState(0);
+  const [errorSeq, setErrorSeq] = useState(0);
+
+  useEffect(() => {
+    if (!clashSummary || !clashRef.current) return;
+    clashRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    clashRef.current.focus();
+  }, [clashSummary, clashSeq]);
+
+  useEffect(() => {
+    if (!error || !errorRef.current) return;
+    errorRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    errorRef.current.focus();
+  }, [error, errorSeq]);
+
+  const handleChangeDate = () => {
+    setClashSummary(null);
+    window.setTimeout(() => {
+      const el = document.getElementById('ev-start');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.focus();
+      }
+    }, 0);
+  };
 
   const updateForm: UpdateForm = (patch) => {
     setForm((prev) => ({ ...prev, ...patch }));
@@ -193,6 +225,7 @@ export function useEventEditor(id?: string) {
         });
         if (clashes.direct.length > 0 || clashes.below.length > 0) {
           setClashSummary(clashes);
+          setClashSeq((n) => n + 1);
           return;
         }
       }
@@ -209,6 +242,7 @@ export function useEventEditor(id?: string) {
       } else if (status === 'published' && originalIsSeries && seriesScope === 'single') {
         if (!targetOccKey) {
           setError('Choose which occurrence date to update.');
+          setErrorSeq((n) => n + 1);
           setSaving(false);
           return;
         }
@@ -236,6 +270,7 @@ export function useEventEditor(id?: string) {
       } else if (status === 'published' && originalIsSeries && seriesScope === 'following') {
         if (!targetOccKey) {
           setError('Choose the starting date for this and following occurrences.');
+          setErrorSeq((n) => n + 1);
           setSaving(false);
           return;
         }
@@ -244,7 +279,11 @@ export function useEventEditor(id?: string) {
         if (startDateKey && startDateKey < splitDate) {
           setFieldErrors({ startAt: `Must be on or after ${splitDate}.` });
           setError(`Start date for this and following occurrences must be on or after ${splitDate}.`);
-          document.getElementById('ev-start')?.focus();
+          setErrorSeq((n) => n + 1);
+          window.setTimeout(
+            () => focusFirstFieldError({ startAt: `Must be on or after ${splitDate}.` }),
+            0,
+          );
           setSaving(false);
           return;
         }
@@ -269,9 +308,12 @@ export function useEventEditor(id?: string) {
     } catch (err) {
       if (err instanceof ApiError && err.fields) {
         setFieldErrors(err.fields);
-        focusFirstFieldError(err.fields);
+        setError(err.message);
+        window.setTimeout(() => focusFirstFieldError(err.fields!), 0);
+      } else {
+        setError(err instanceof Error ? err.message : 'Could not save event.');
+        setErrorSeq((n) => n + 1);
       }
-      setError(err instanceof Error ? err.message : 'Could not save event.');
     } finally {
       setSaving(false);
     }
@@ -384,6 +426,9 @@ export function useEventEditor(id?: string) {
     saving,
     error,
     fieldErrors,
+    clashRef,
+    errorRef,
+    handleChangeDate,
     handleScopeChange,
     handleTargetOccChange,
     handleUnitChange,

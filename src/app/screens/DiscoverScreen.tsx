@@ -7,7 +7,7 @@ import {
   type DatePreset,
   type DiscoverFilters,
 } from '@shared/search';
-import type { PublicEvent } from '@shared/types';
+import type { EventOccurrence, PublicEvent } from '@shared/types';
 import { useApp } from '../context';
 import { fetchPastEvents } from '../lib/catalogue';
 import { Button } from '../components/Button';
@@ -62,10 +62,20 @@ export function DiscoverScreen() {
     return [...base, ...olderPast.filter((e) => !seen.has(e.id))];
   }, [catalogue, filters.includePast, olderPast]);
 
-  const results = useMemo(
-    () => searchCatalogue(allEvents, units, filters, Date.now()),
-    [allEvents, units, filters],
-  );
+  const { results, upcomingResults, pastResults } = useMemo((): {
+    results: EventOccurrence[];
+    upcomingResults: EventOccurrence[];
+    pastResults: EventOccurrence[];
+  } => {
+    const nowMs = Date.now();
+    const list = searchCatalogue(allEvents, units, filters, nowMs);
+    if (!filters.includePast) {
+      return { results: list, upcomingResults: list, pastResults: [] };
+    }
+    const upcoming = list.filter((occ) => occ.endAt >= nowMs);
+    const past = list.filter((occ) => occ.endAt < nowMs).sort((a, b) => b.startAt - a.startAt);
+    return { results: list, upcomingResults: upcoming, pastResults: past };
+  }, [allEvents, units, filters]);
 
   const hasActiveFilters =
     filters.query.trim().length >= 2 ||
@@ -226,6 +236,41 @@ export function DiscoverScreen() {
           actionLabel={hasActiveFilters ? 'Clear filters' : undefined}
           onAction={hasActiveFilters ? () => setFilters(EMPTY_DISCOVER_FILTERS) : undefined}
         />
+      ) : filters.includePast ? (
+        <div>
+          {upcomingResults.length > 0 && (
+            <section>
+              <h2 class={styles.sectionHeading}>
+                Upcoming ({upcomingResults.length})
+              </h2>
+              {upcomingResults.map((occ) => (
+                <EventRow
+                  key={`${occ.eventId}:${occ.occurrenceKey}`}
+                  occurrence={occ}
+                  category={categoriesById.get(occ.categoryId)}
+                  unit={unitsById.get(occ.unitId)}
+                  showDate
+                />
+              ))}
+            </section>
+          )}
+          {pastResults.length > 0 && (
+            <section>
+              <h2 class={styles.sectionHeading}>
+                Past ({pastResults.length})
+              </h2>
+              {pastResults.map((occ) => (
+                <EventRow
+                  key={`${occ.eventId}:${occ.occurrenceKey}`}
+                  occurrence={occ}
+                  category={categoriesById.get(occ.categoryId)}
+                  unit={unitsById.get(occ.unitId)}
+                  showDate
+                />
+              ))}
+            </section>
+          )}
+        </div>
       ) : (
         <div>
           {results.map((occ) => (

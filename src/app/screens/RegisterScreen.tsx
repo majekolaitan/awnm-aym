@@ -1,6 +1,6 @@
 import { CONSENT_TEXT_ADULT, CONSENT_TEXT_GROUP } from '@shared/constants';
 import { formatDateTime } from '@shared/format';
-import { Button } from '../components/Button';
+import { Button, LinkButton } from '../components/Button';
 import { Checkbox, Field, SelectInput, TextInput } from '../components/Field';
 import { AppHeader } from '../components/Nav';
 import { Banner, DetailSkeleton, ErrorState } from '../components/States';
@@ -73,11 +73,9 @@ export default function RegisterScreen({ code }: { code?: string }) {
             <Banner tone="warn" icon="user">
               Sign in as a member to register for this event.
             </Banner>
-            <a href="/sign-in">
-              <Button variant="primary" fullWidth>
-                Sign in
-              </Button>
-            </a>
+            <LinkButton href="/sign-in" variant="primary" fullWidth>
+              Sign in
+            </LinkButton>
           </div>
         ) : reg.requiresLeader ? (
           <Banner tone="warn" icon="shield">

@@ -12,16 +12,23 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--s2);
+  min-width: 0;
 }
 
 .monthTitle {
   font-size: var(--fs-lg);
   font-weight: 700;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .navBtns {
   display: flex;
   align-items: center;
+  gap: var(--s1);
+  flex-shrink: 0;
 }
 
 .navBtn {
