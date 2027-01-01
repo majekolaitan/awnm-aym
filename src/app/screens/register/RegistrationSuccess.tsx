@@ -1,10 +1,13 @@
 import { formatWhatsAppUrl } from '@shared/format';
 import type { PublicEvent, TicketSummary } from '@shared/types';
-import { LinkButton } from '../../components/Button';
+import { useState } from 'preact/hooks';
+import { Button, LinkButton } from '../../components/Button';
+import { Icon } from '../../components/Icon';
 import { AppHeader } from '../../components/Nav';
 import { PaymentPanel } from '../../components/PaymentPanel';
 import { Banner } from '../../components/States';
 import { TicketCard } from '../../components/TicketCard';
+import { useApp } from '../../context';
 import type { OccurrenceDisplay, RegResult } from './types';
 
 interface Props {
@@ -16,10 +19,27 @@ interface Props {
 
 export function RegistrationSuccess({ event, occ, result, tickets }: Props) {
   const privateUrl = `${window.location.origin}/m/${result.manageToken}`;
+  const { showToast } = useApp();
+  const [copied, setCopied] = useState(false);
+
+  const copyPrivateLink = async () => {
+    try {
+      await navigator.clipboard.writeText(privateUrl);
+      setCopied(true);
+      showToast('Private link copied.');
+      window.setTimeout(() => setCopied(false), 2500);
+    } catch {
+      showToast('Could not copy link.', 'danger');
+    }
+  };
 
   return (
     <div>
-      <AppHeader backHref={`/e/${event.slug}-${event.code}`} title="Registration saved" />
+      <AppHeader
+        backHref={`/e/${event.slug}-${event.code}`}
+        title="Registration saved"
+        headingLevel="h1"
+      />
       <div class="container-reading stack-4">
         <Banner tone="info" icon="checkCircle">
           {result.status === 'confirmed'
@@ -59,6 +79,11 @@ export function RegistrationSuccess({ event, occ, result, tickets }: Props) {
         <p class="muted">
           Tip: Tap <strong>Save as image</strong> on each ticket so you can open it without internet.
         </p>
+
+        <Button variant="secondary" fullWidth onClick={() => void copyPrivateLink()}>
+          <Icon name={copied ? 'check' : 'copy'} size={18} />
+          <span>{copied ? 'Private link copied' : 'Copy private link'}</span>
+        </Button>
 
         {tickets.map((ticket) => (
           <TicketCard key={ticket.attendeeId} ticket={ticket} />

@@ -1,5 +1,6 @@
 import { NIGERIAN_STATES } from '@shared/constants';
 import { Checkbox, Field, SelectInput, TextInput } from '../../../components/Field';
+import { FilePicker } from '../../../components/FilePicker';
 import type { EventFormState, UpdateForm } from './types';
 
 interface Props {
@@ -119,16 +120,18 @@ export function LocationContactSection({
             hint="Converted to JPEG, max 1200 px and 200 KB."
             error={fieldErrors['flyerKey']}
           >
-            <input
+            <FilePicker
               id="ev-flyer"
-              type="file"
               accept="image/*"
+              label={uploadingFlyer ? 'Uploading flyer...' : form.flyerKey ? 'Replace flyer' : 'Choose flyer image'}
               disabled={uploadingFlyer}
-              onChange={(e) =>
-                void onFlyerChange((e.currentTarget as HTMLInputElement).files?.[0])
+              selectedFileName={form.flyerKey ? 'Flyer attached' : null}
+              previewUrl={
+                form.flyerKey ? `/api/files/${encodeURIComponent(form.flyerKey)}` : null
               }
+              onSelect={(file) => void onFlyerChange(file)}
+              onClear={form.flyerKey ? () => updateForm({ flyerKey: null }) : undefined}
             />
-            {form.flyerKey && <span class="muted">Flyer ready</span>}
           </Field>
         </>
       )}

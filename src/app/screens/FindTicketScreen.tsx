@@ -1,4 +1,5 @@
 import { useState } from 'preact/hooks';
+import { formatDateTime } from '@shared/format';
 import type { TicketSummary } from '@shared/types';
 import { apiRequest } from '../lib/api';
 import { saveTickets } from '../lib/idb';
@@ -110,7 +111,7 @@ export function FindTicketScreen() {
 
   return (
     <div>
-      <AppHeader backHref="/tickets" title="Find my ticket" />
+      <AppHeader backHref="/tickets" title="Find my ticket" headingLevel="h1" />
       <div class="container-form stack-4">
         {!found ? (
           <form class="stack-4" onSubmit={(e) => void handleSubmit(e)}>
@@ -152,6 +153,12 @@ export function FindTicketScreen() {
             {found.attendees.length === 0 ? (
               <div class="stack-2">
                 <h2>{found.eventTitle}</h2>
+                <p class="muted tabular">
+                  {formatDateTime(found.startAt, 'Africa/Lagos', !found.allDay)}
+                  {found.venue || found.town
+                    ? ` · ${[found.venue, found.town].filter(Boolean).join(', ')}`
+                    : ''}
+                </p>
                 <div class="row-wrap">
                   <span class="mono">{found.paymentRef}</span>
                   <RegistrationBadge status={found.status} />
@@ -207,6 +214,18 @@ export function FindTicketScreen() {
                   {found.contactPhone ? ` (${found.contactPhone})` : ''}.
                 </Banner>
               )}
+            <Button
+              variant="secondary"
+              fullWidth
+              onClick={() => {
+                setFound(null);
+                setNumber('');
+                setContact('');
+                setError(null);
+              }}
+            >
+              Find another ticket
+            </Button>
           </div>
         )}
       </div>

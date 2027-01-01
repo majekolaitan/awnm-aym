@@ -87,7 +87,7 @@ export default function ManageHomeScreen() {
 
   return (
     <div>
-      <AppHeader title="Manage" />
+      <AppHeader title="Manage" headingLevel="h1" />
 
       <div class="container-reading stack-6">
         <div class="row-wrap">

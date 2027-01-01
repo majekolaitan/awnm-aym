@@ -136,7 +136,7 @@ export function DiscoverScreen() {
 
   return (
     <div>
-      <AppHeader title="Discover" />
+      <AppHeader title="Discover" headingLevel="h1" />
 
       <div class={styles.controls}>
         <Field id="discover-search" label="Search all programmes">

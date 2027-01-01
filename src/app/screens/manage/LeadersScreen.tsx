@@ -149,7 +149,7 @@ export default function LeadersScreen() {
 
   return (
     <div>
-      <AppHeader backHref="/manage" title="Leaders" />
+      <AppHeader backHref="/manage" title="Leaders" headingLevel="h1" />
       <div class="container-reading stack-6">
         {error ? (
           <ErrorState message={error} onRetry={() => void load()} />

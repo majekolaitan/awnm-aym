@@ -107,6 +107,7 @@ export function ConfirmDialog({
   title,
   message,
   confirmLabel,
+  dismissLabel,
   danger = true,
   loading = false,
   onCancel,
@@ -117,6 +118,7 @@ export function ConfirmDialog({
   title: string;
   message: string;
   confirmLabel: string;
+  dismissLabel?: string;
   danger?: boolean;
   loading?: boolean;
   onCancel: () => void;
@@ -131,7 +133,7 @@ export function ConfirmDialog({
       footer={
         <>
           <Button variant="quiet" fullWidth onClick={onCancel} disabled={loading}>
-            Cancel
+            {dismissLabel ?? 'Cancel'}
           </Button>
           <Button
             variant={danger ? 'dangerFilled' : 'primary'}

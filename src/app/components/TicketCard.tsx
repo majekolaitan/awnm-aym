@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { formatDateTime } from '@shared/format';
 import type { TicketSummary } from '@shared/types';
 import { downloadTicketAsImage } from '../lib/images';
@@ -6,6 +6,7 @@ import { drawQrToCanvas } from '../lib/qr';
 import { RegistrationBadge } from './Badge';
 import { Button } from './Button';
 import { Icon } from './Icon';
+import { useApp } from '../context';
 import styles from './TicketCard.module.css';
 
 export function TicketCard({
@@ -17,6 +18,8 @@ export function TicketCard({
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const qrUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/t/${ticket.viewToken}`;
+  const { showToast } = useApp();
+  const [savingImage, setSavingImage] = useState(false);
 
   useEffect(() => {
     if (canvasRef.current) {
@@ -28,6 +31,18 @@ export function TicketCard({
     !ticket.attendeeCancelledAt &&
     (ticket.status === 'pending_payment' || ticket.status === 'proof_submitted');
   const hidden = ticket.eventStatus === 'hidden';
+
+  const handleSaveImage = async () => {
+    setSavingImage(true);
+    try {
+      await downloadTicketAsImage(ticket, qrUrl);
+      showToast('Ticket image saved.');
+    } catch {
+      showToast('Could not save ticket image.', 'danger');
+    } finally {
+      setSavingImage(false);
+    }
+  };
 
   return (
     <article class={styles.card}>
@@ -69,7 +84,9 @@ export function TicketCard({
             <Button
               variant="secondary"
               fullWidth
-              onClick={() => void downloadTicketAsImage(ticket, qrUrl)}
+              loading={savingImage}
+              loadingText="Saving..."
+              onClick={() => void handleSaveImage()}
             >
               <Icon name="download" size={18} />
               <span>Save as image</span>

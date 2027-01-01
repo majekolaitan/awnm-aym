@@ -62,7 +62,7 @@ export default function AdminScreen() {
 
   return (
     <div>
-      <AppHeader backHref="/manage" title="Admin" />
+      <AppHeader backHref="/manage" title="Admin" headingLevel="h1" />
       <div class="container-reading stack-4">
         <div class={styles.tabs}>
           {(['usage', 'units', 'categories', 'audit'] as AdminTab[]).map((t) => (

@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
 import { formatDateTime, formatNaira } from '@shared/format';
 import type { BankAccount } from '@shared/types';
+import { useApp } from '../context';
 import { Button } from './Button';
 import { Icon } from './Icon';
 import styles from './PaymentPanel.module.css';
@@ -18,13 +19,15 @@ export function PaymentPanel({
 }) {
   const [copiedField, setCopiedField] = useState<'acct' | 'ref' | null>(null);
 
+  const { showToast } = useApp();
+
   const copyText = async (text: string, field: 'acct' | 'ref') => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedField(field);
       window.setTimeout(() => setCopiedField((prev) => (prev === field ? null : prev)), 2500);
     } catch {
-      // Fallback: ignore if clipboard blocked
+      showToast('Could not copy. Long-press to copy manually.', 'danger');
     }
   };
 

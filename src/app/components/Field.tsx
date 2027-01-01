@@ -1,4 +1,4 @@
-import type { ComponentChildren, JSX } from 'preact';
+import { cloneElement, isValidElement, type ComponentChildren, type JSX, type VNode } from 'preact';
 import { Icon } from './Icon';
 import styles from './Field.module.css';
 
@@ -17,16 +17,34 @@ export function Field({
   required?: boolean;
   children: ComponentChildren;
 }) {
+  const hintId = hint && !error ? `${id}-hint` : undefined;
+  const errId = error ? `${id}-err` : undefined;
+  const describedBy = errId ?? hintId;
+
+  const enhancedChildren = (() => {
+    if (!describedBy) return children;
+    if (isValidElement(children)) {
+      const vnode = children as VNode<{ 'aria-describedby'?: string }>;
+      if (vnode.props['aria-describedby']) return children;
+      return cloneElement(vnode, { 'aria-describedby': describedBy });
+    }
+    return children;
+  })();
+
   return (
     <div class={styles.field}>
       <label class={styles.label} for={id}>
         {label}
         {required ? ' *' : ''}
       </label>
-      {children}
-      {hint && !error && <p class={styles.hint}>{hint}</p>}
+      {enhancedChildren}
+      {hint && !error && (
+        <p id={hintId} class={styles.hint}>
+          {hint}
+        </p>
+      )}
       {error && (
-        <p class={styles.error} role="alert">
+        <p id={errId} class={styles.error} role="alert">
           <Icon name="alertTriangle" size={16} />
           <span>{error}</span>
         </p>
@@ -99,6 +117,7 @@ export function Checkbox({
   error?: string;
   disabled?: boolean;
 }) {
+  const errId = error ? `${id}-err` : undefined;
   return (
     <div>
       <label class={styles.checkRow} for={id}>
@@ -108,12 +127,14 @@ export function Checkbox({
           class={styles.checkbox}
           checked={checked}
           disabled={disabled}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={errId}
           onChange={(e) => onChange((e.currentTarget as HTMLInputElement).checked)}
         />
         <span class={styles.checkLabel}>{label}</span>
       </label>
       {error && (
-        <p class={styles.error} role="alert">
+        <p id={errId} class={styles.error} role="alert">
           <Icon name="alertTriangle" size={16} />
           <span>{error}</span>
         </p>

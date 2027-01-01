@@ -61,22 +61,30 @@ export function RecurrenceSection({ form, updateForm, disableRepeatToggle }: Pro
             />
           </Field>
           {form.freq === 'weekly' && (
-            <div class={styles.weekdayRow}>
-              {WEEKDAY_SHORT.map((lbl, idx) => (
-                <Checkbox
-                  key={lbl}
-                  id={`wd-${idx}`}
-                  checked={form.weekdays.includes(idx)}
-                  onChange={(checked) =>
-                    updateForm({
-                      weekdays: checked
-                        ? Array.from(new Set([...form.weekdays, idx]))
-                        : form.weekdays.filter((x) => x !== idx),
-                    })
-                  }
-                  label={lbl}
-                />
-              ))}
+            <div class={styles.weekdayRow} role="group" aria-label="Repeat on days">
+              {WEEKDAY_SHORT.map((lbl, idx) => {
+                const active = form.weekdays.includes(idx);
+                return (
+                  <button
+                    key={lbl}
+                    type="button"
+                    aria-pressed={active}
+                    class={`${styles.dayPill} ${active ? styles.dayPillActive : ''}`}
+                    onClick={() =>
+                      updateForm({
+                        weekdays: active
+                          ? form.weekdays.filter((x) => x !== idx)
+                          : Array.from(new Set([...form.weekdays, idx])),
+                      })
+                    }
+                  >
+                    {lbl}
+                  </button>
+                );
+              })}
+              {form.weekdays.length === 0 && (
+                <p class="muted">Pick at least one weekday.</p>
+              )}
             </div>
           )}
           {form.freq === 'monthly_date' && (

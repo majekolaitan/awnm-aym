@@ -11,6 +11,7 @@ import { RegistrationSection } from './event-editor/RegistrationSection';
 import { SeriesScopeSection } from './event-editor/SeriesScopeSection';
 import { ONE_OFF_TIMEZONES } from './event-editor/types';
 import { useEventEditor } from './event-editor/useEventEditor';
+import styles from './EventEditorScreen.module.css';
 
 export default function EventEditorScreen({ id }: { id?: string }) {
   const ed = useEventEditor(id);
@@ -33,7 +34,7 @@ export default function EventEditorScreen({ id }: { id?: string }) {
 
   return (
     <div>
-      <AppHeader backHref="/manage" title={ed.isNew ? 'New event' : 'Edit event'} />
+      <AppHeader backHref="/manage" title={ed.isNew ? 'New event' : 'Edit event'} headingLevel="h1" />
       <div class="container-form stack-4">
         {ed.loading ? (
           <DetailSkeleton />
@@ -80,32 +81,37 @@ export default function EventEditorScreen({ id }: { id?: string }) {
               />
             )}
 
-            <Field id="ev-unit" label="Publishing as" required>
-              <SelectInput
-                id="ev-unit"
-                value={form.unitId}
-                disabled={!ed.isNew}
-                onChange={(e) => ed.handleUnitChange((e.currentTarget as HTMLSelectElement).value)}
-              >
-                {ed.unitOptions.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name}
-                  </option>
-                ))}
-              </SelectInput>
-            </Field>
+            <fieldset disabled={ed.isPastPublished} class={styles.readOnlyFieldset}>
+              <section class={styles.sectionCard}>
+                <h2>Basics</h2>
+              <Field id="ev-unit" label="Publishing as" required>
+                <SelectInput
+                  id="ev-unit"
+                  value={form.unitId}
+                  disabled={!ed.isNew}
+                  onChange={(e) => ed.handleUnitChange((e.currentTarget as HTMLSelectElement).value)}
+                >
+                  {ed.unitOptions.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name}
+                    </option>
+                  ))}
+                </SelectInput>
+              </Field>
 
-            <Field id="ev-title" label="Title" required error={ed.fieldErrors['title']}>
-              <TextInput
-                id="ev-title"
-                required
-                minLength={3}
-                maxLength={100}
-                invalid={Boolean(ed.fieldErrors['title'])}
-                value={form.title}
-                onInput={(e) => updateForm({ title: (e.currentTarget as HTMLInputElement).value })}
-              />
-            </Field>
+              <Field id="ev-title" label="Title" required error={ed.fieldErrors['title']}>
+                <TextInput
+                  id="ev-title"
+                  required
+                  minLength={3}
+                  maxLength={100}
+                  invalid={Boolean(ed.fieldErrors['title'])}
+                  value={form.title}
+                  onInput={(e) => updateForm({ title: (e.currentTarget as HTMLInputElement).value })}
+                />
+              </Field>
+            </section>
+            </fieldset>
 
             {!isSingleOccEdit && (
               <Field id="ev-cat" label="Category" required>
@@ -138,46 +144,49 @@ export default function EventEditorScreen({ id }: { id?: string }) {
               />
             </Field>
 
-            <Checkbox
-              id="ev-allday"
-              checked={form.allDay}
-              onChange={(allDay) => updateForm({ allDay })}
-              label="All-day event"
-            />
+            <section class={styles.sectionCard}>
+              <h2>Schedule</h2>
+              <Checkbox
+                id="ev-allday"
+                checked={form.allDay}
+                onChange={(allDay) => updateForm({ allDay })}
+                label="All-day event"
+              />
 
-            <Field
-              id="ev-start"
-              label="Start (Africa/Lagos)"
-              required
-              error={ed.fieldErrors['startAt']}
-            >
-              <TextInput
+              <Field
                 id="ev-start"
-                type="datetime-local"
-                invalid={Boolean(ed.fieldErrors['startAt'])}
-                value={form.startInput}
-                onInput={(e) =>
-                  updateForm({ startInput: (e.currentTarget as HTMLInputElement).value })
-                }
-              />
-            </Field>
+                label={form.allDay ? 'Start date (Africa/Lagos)' : 'Start (Africa/Lagos)'}
+                required
+                error={ed.fieldErrors['startAt']}
+              >
+                <TextInput
+                  id="ev-start"
+                  type={form.allDay ? 'date' : 'datetime-local'}
+                  invalid={Boolean(ed.fieldErrors['startAt'])}
+                  value={form.startInput}
+                  onInput={(e) =>
+                    updateForm({ startInput: (e.currentTarget as HTMLInputElement).value })
+                  }
+                />
+              </Field>
 
-            <Field
-              id="ev-end"
-              label="End (Africa/Lagos)"
-              required
-              error={ed.fieldErrors['endAt']}
-            >
-              <TextInput
+              <Field
                 id="ev-end"
-                type="datetime-local"
-                invalid={Boolean(ed.fieldErrors['endAt'])}
-                value={form.endInput}
-                onInput={(e) =>
-                  updateForm({ endInput: (e.currentTarget as HTMLInputElement).value })
-                }
-              />
-            </Field>
+                label={form.allDay ? 'End date (Africa/Lagos)' : 'End (Africa/Lagos)'}
+                required
+                error={ed.fieldErrors['endAt']}
+              >
+                <TextInput
+                  id="ev-end"
+                  type={form.allDay ? 'date' : 'datetime-local'}
+                  invalid={Boolean(ed.fieldErrors['endAt'])}
+                  value={form.endInput}
+                  onInput={(e) =>
+                    updateForm({ endInput: (e.currentTarget as HTMLInputElement).value })
+                  }
+                />
+              </Field>
+            </section>
 
             {!form.repeats && (
               <Field
@@ -209,59 +218,65 @@ export default function EventEditorScreen({ id }: { id?: string }) {
               />
             )}
 
-            <LocationContactSection
-              form={form}
-              updateForm={updateForm}
-              fieldErrors={ed.fieldErrors}
-              uploadingFlyer={ed.uploadingFlyer}
-              onFlyerChange={ed.handleFlyerChange}
-              locationOnly={isSingleOccEdit}
-            />
+            <section class={styles.sectionCard}>
+              <h2>Location & Contact</h2>
+              <LocationContactSection
+                form={form}
+                updateForm={updateForm}
+                fieldErrors={ed.fieldErrors}
+                uploadingFlyer={ed.uploadingFlyer}
+                onFlyerChange={ed.handleFlyerChange}
+                locationOnly={isSingleOccEdit}
+              />
+            </section>
 
-            {!isSingleOccEdit && (
-              <>
-                <section class="stack-2">
-                  <h2>Reminders</h2>
-                  {REMINDER_OPTIONS.map((opt) => (
-                    <Checkbox
-                      key={opt.value}
-                      id={`rem-${opt.value}`}
-                      checked={form.reminders.includes(opt.value)}
-                      onChange={(checked) =>
-                        updateForm({
-                          reminders: checked
-                            ? Array.from(new Set([...form.reminders, opt.value]))
-                            : form.reminders.filter((x) => x !== opt.value),
-                        })
-                      }
-                      label={opt.label}
-                    />
-                  ))}
-                  {ed.isNew && (
-                    <Checkbox
-                      id="ev-notify"
-                      checked={form.notifyMembers}
-                      onChange={(notifyMembers) => updateForm({ notifyMembers })}
-                      label="Notify members when first published"
-                    />
-                  )}
-                </section>
+            <section class={styles.sectionCard}>
+              <h2>Reminders & Registration</h2>
+              {!isSingleOccEdit && (
+                <>
+                  <section class="stack-2">
+                    <h2>Reminders</h2>
+                    {REMINDER_OPTIONS.map((opt) => (
+                      <Checkbox
+                        key={opt.value}
+                        id={`rem-${opt.value}`}
+                        checked={form.reminders.includes(opt.value)}
+                        onChange={(checked) =>
+                          updateForm({
+                            reminders: checked
+                              ? Array.from(new Set([...form.reminders, opt.value]))
+                              : form.reminders.filter((x) => x !== opt.value),
+                          })
+                        }
+                        label={opt.label}
+                      />
+                    ))}
+                    {ed.isNew && (
+                      <Checkbox
+                        id="ev-notify"
+                        checked={form.notifyMembers}
+                        onChange={(notifyMembers) => updateForm({ notifyMembers })}
+                        label="Notify members when first published"
+                      />
+                    )}
+                  </section>
 
-                <RegistrationSection
-                  form={form}
-                  updateForm={updateForm}
-                  fieldErrors={ed.fieldErrors}
-                />
-              </>
-            )}
+                  <RegistrationSection
+                    form={form}
+                    updateForm={updateForm}
+                    fieldErrors={ed.fieldErrors}
+                  />
+                </>
+              )}
+            </section>
 
             <div class="stack-2">
               {!ed.isPastPublished && (
                 <Button
                   variant="primary"
                   fullWidth
-                  loading={ed.saving}
-                  loadingText="Publishing..."
+                  loading={ed.saving && ed.savingTarget === 'published'}
+                  loadingText={ed.isNew || ed.status === 'draft' ? 'Publishing...' : 'Saving...'}
                   onClick={() => void ed.submitSave('published', false)}
                 >
                   {primaryLabel}
@@ -271,7 +286,9 @@ export default function EventEditorScreen({ id }: { id?: string }) {
                 <Button
                   variant="secondary"
                   fullWidth
+                  loading={ed.saving && ed.savingTarget === 'draft'}
                   disabled={ed.saving}
+                  loadingText="Saving draft..."
                   onClick={() => void ed.submitSave('draft', true)}
                 >
                   Save draft

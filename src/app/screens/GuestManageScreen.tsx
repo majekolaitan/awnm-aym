@@ -7,6 +7,7 @@ import { apiRequest } from '../lib/api';
 import { compressReceiptImage } from '../lib/images';
 import { RegistrationBadge } from '../components/Badge';
 import { Button } from '../components/Button';
+import { FilePicker } from '../components/FilePicker';
 import { Field, TextInput } from '../components/Field';
 import { AppHeader } from '../components/Nav';
 import { PaymentPanel } from '../components/PaymentPanel';
@@ -208,13 +209,15 @@ export function GuestManageScreen({ token }: { token?: string }) {
                           label="Receipt (image or PDF)"
                           hint="Images are compressed automatically. PDFs max 500 KB."
                         >
-                          <input
+                          <FilePicker
                             id="receipt-file"
-                            type="file"
                             accept="image/*,application/pdf"
-                            onChange={(e) =>
-                              setFile((e.currentTarget as HTMLInputElement).files?.[0] ?? null)
-                            }
+                            label={file ? 'Replace receipt' : 'Choose receipt (image or PDF)'}
+                            disabled={uploading}
+                            selectedFileName={file?.name ?? null}
+                            selectedFileSize={file?.size ?? null}
+                            onSelect={(picked) => setFile(picked ?? null)}
+                            onClear={file ? () => setFile(null) : undefined}
                           />
                         </Field>
                         {data.hasReceipt && token && (
@@ -381,6 +384,7 @@ export function GuestManageScreen({ token }: { token?: string }) {
               }
               confirmLabel={cancelAttendee ? 'Cancel attendee' : 'Cancel registration'}
               loading={cancelling}
+              dismissLabel={cancelAttendee ? 'Keep attendee' : 'Keep registration'}
               onCancel={() => {
                 setCancelOpen(false);
                 setCancelAttendee(null);

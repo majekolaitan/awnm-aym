@@ -44,9 +44,9 @@ export function useEventEditor(id?: string) {
   const [status, setStatus] = useState<ManagedEvent['status']>('draft');
   const [preHideStatus, setPreHideStatus] = useState<ManagedEvent['preHideStatus']>(null);
   const [originalIsSeries, setOriginalIsSeries] = useState(false);
-
-  const [form, setForm] = useState<EventFormState>(() => createInitialFormState());
-  const [uploadingFlyer, setUploadingFlyer] = useState(false);
+  const [savingTarget, setSavingTarget] = useState<'draft' | 'published' | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
 
   // Series editing scope ("This occurrence only" / "This and following")
   const [seriesScope, setSeriesScope] = useState<SeriesEditScope>('whole');
@@ -69,6 +69,9 @@ export function useEventEditor(id?: string) {
   const errorRef = useRef<HTMLDivElement | null>(null);
   const [clashSeq, setClashSeq] = useState(0);
   const [errorSeq, setErrorSeq] = useState(0);
+
+  const [form, setForm] = useState<EventFormState>(() => createInitialFormState());
+  const [uploadingFlyer, setUploadingFlyer] = useState(false);
 
   useEffect(() => {
     if (!clashSummary || !clashRef.current) return;
@@ -94,6 +97,7 @@ export function useEventEditor(id?: string) {
   };
 
   const updateForm: UpdateForm = (patch) => {
+    setIsDirty(true);
     setForm((prev) => ({ ...prev, ...patch }));
   };
 
@@ -232,6 +236,7 @@ export function useEventEditor(id?: string) {
     }
 
     setSaving(true);
+    setSavingTarget(targetStatus);
     try {
       if (isNew) {
         await apiRequest<{ id: string }>('/api/manage/events', {
@@ -316,11 +321,14 @@ export function useEventEditor(id?: string) {
       }
     } finally {
       setSaving(false);
+      setSavingTarget(null);
     }
   };
 
   const handleCancelSingleOccurrence = async () => {
     if (!id || isNew || !targetOccKey) return;
+    setActionBusy(true);
+    setIsDirty(false);
     try {
       await apiRequest(`/api/manage/events/${encodeURIComponent(id)}/exceptions`, {
         method: 'PUT',
@@ -348,11 +356,15 @@ export function useEventEditor(id?: string) {
       route('/manage');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not cancel occurrence.', 'danger');
+    } finally {
+      setActionBusy(false);
     }
   };
 
   const handleDeleteDraft = async () => {
     if (!id || isNew) return;
+    setActionBusy(true);
+    setIsDirty(false);
     try {
       await apiRequest(`/api/manage/events/${encodeURIComponent(id)}`, {
         method: 'DELETE',
@@ -362,11 +374,15 @@ export function useEventEditor(id?: string) {
       route('/manage');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not delete draft.', 'danger');
+    } finally {
+      setActionBusy(false);
     }
   };
 
   const handleCancelEvent = async () => {
     if (!id || isNew) return;
+    setActionBusy(true);
+    setIsDirty(false);
     try {
       await apiRequest(`/api/manage/events/${encodeURIComponent(id)}/cancel`, {
         method: 'POST',
@@ -378,11 +394,15 @@ export function useEventEditor(id?: string) {
       route('/manage');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not cancel.', 'danger');
+    } finally {
+      setActionBusy(false);
     }
   };
 
   const handleToggleHide = async () => {
     if (!id || isNew) return;
+    setActionBusy(true);
+    setIsDirty(false);
     const hide = status !== 'hidden';
     try {
       await apiRequest(`/api/admin/events/${encodeURIComponent(id)}/hide`, {
@@ -395,8 +415,20 @@ export function useEventEditor(id?: string) {
       route('/manage');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not update visibility.', 'danger');
+    } finally {
+      setActionBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (!isDirty || savingTarget) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty, savingTarget]);
 
   const admin = profile ? isMissionAdmin(profile.assignments, profile.isSuperAdmin) : false;
   const isPastPublished =
@@ -424,6 +456,7 @@ export function useEventEditor(id?: string) {
     clashSummary,
     setClashSummary,
     saving,
+    savingTarget,
     error,
     fieldErrors,
     clashRef,
@@ -436,6 +469,7 @@ export function useEventEditor(id?: string) {
     submitSave,
     dialogs: {
       preHideStatus,
+      actionBusy,
       deleteOpen,
       setDeleteOpen,
       occCancelOpen,

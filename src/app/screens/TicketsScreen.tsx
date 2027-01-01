@@ -8,7 +8,7 @@ import { getSavedTickets, saveTickets } from '../lib/idb';
 import { RegistrationBadge } from '../components/Badge';
 import { LinkButton } from '../components/Button';
 import { AppHeader } from '../components/Nav';
-import { EmptyState, ListSkeleton } from '../components/States';
+import { Banner, EmptyState, ListSkeleton } from '../components/States';
 import { TicketCard } from '../components/TicketCard';
 import groupStyles from '../components/TicketGroup.module.css';
 
@@ -68,6 +68,7 @@ export function TicketsScreen() {
   const { profile, authLoading } = useApp();
   const [tickets, setTickets] = useState<TicketSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshFailed, setRefreshFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -101,8 +102,9 @@ export function TicketsScreen() {
             merged.set(t.attendeeId, t);
             refreshedIds.add(t.attendeeId);
           }
+          setRefreshFailed(false);
         } catch {
-          // Stay on saved offline tickets
+          setRefreshFailed(true);
         }
       }
 
@@ -152,12 +154,19 @@ export function TicketsScreen() {
     <div>
       <AppHeader
         title="Tickets"
+        headingLevel="h1"
         rightAction={
           <LinkButton href="/find-ticket" variant="quiet" compact>
             Find my ticket
           </LinkButton>
         }
       />
+
+      {refreshFailed && tickets.length > 0 && (
+        <Banner tone="warn" icon="wifiOff">
+          Could not refresh live status. Showing saved copy.
+        </Banner>
+      )}
 
       <div class="container-reading stack-4">
         {loading ? (

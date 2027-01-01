@@ -4,6 +4,9 @@ import { useApp } from '../context';
 import { Icon, type IconName } from './Icon';
 import styles from './Nav.module.css';
 
+let spaNavDepth = 0;
+let lastObservedUrl = '';
+
 interface NavEntry {
   href: string;
   label: string;
@@ -43,26 +46,48 @@ export function AppHeader({
   title,
   backHref,
   rightAction,
+  headingLevel = 'span',
 }: {
   title?: string;
   backHref?: string;
   rightAction?: preact.ComponentChildren;
+  headingLevel?: 'h1' | 'span';
 }) {
+  const { url } = useLocation();
   const { unreadAlerts, profile } = useApp();
+
+  if (lastObservedUrl === '') {
+    lastObservedUrl = url;
+  } else if (lastObservedUrl !== url) {
+    lastObservedUrl = url;
+    spaNavDepth += 1;
+  }
+
+  const TitleTag = headingLevel;
+
+  const handleBackClick = (e: MouseEvent) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    if (typeof window !== 'undefined' && spaNavDepth > 0 && window.history.length > 1) {
+      e.preventDefault();
+      spaNavDepth = Math.max(0, spaNavDepth - 1);
+      window.history.back();
+    }
+  };
+
   return (
     <header class={styles.header}>
       <div class={styles.headerLeft}>
         {backHref ? (
-          <a href={backHref} class={styles.iconBtn} aria-label="Back">
+          <a href={backHref} class={styles.iconBtn} aria-label="Back" onClick={handleBackClick}>
             <Icon name="chevronLeft" />
           </a>
         ) : (
           <a href="/" class={styles.headerBrand}>
             <span class={styles.brandMark} aria-hidden="true">AY</span>
-            <span class={styles.headerTitle}>{title || 'AY Events'}</span>
+            <TitleTag class={styles.headerTitle}>{title || 'AY Events'}</TitleTag>
           </a>
         )}
-        {backHref && title && <span class={styles.headerTitle}>{title}</span>}
+        {backHref && title && <TitleTag class={styles.headerTitle}>{title}</TitleTag>}
       </div>
 
       <div class={styles.headerActions}>

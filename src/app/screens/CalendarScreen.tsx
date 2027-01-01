@@ -242,7 +242,7 @@ export function CalendarScreen() {
 
   return (
     <div>
-      <AppHeader title="Calendar" />
+      <AppHeader title="Calendar" headingLevel="h1" />
 
       <div class={styles.toolbar}>
         <div class={styles.monthRow}>

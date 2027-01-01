@@ -9,8 +9,8 @@ import { isIosDevice, isStandalonePwa, subscribeToPush } from '../lib/push';
 import { Button, LinkButton } from '../components/Button';
 import { Checkbox, Field, SelectInput, TextInput } from '../components/Field';
 import { AppHeader } from '../components/Nav';
-import { ConfirmDialog } from '../components/Sheet';
-import { Banner, ErrorState } from '../components/States';
+import { ConfirmDialog  } from '../components/Sheet';
+import { Banner, ErrorState, DetailSkeleton } from '../components/States';
 
 export function MeScreen() {
   const { route } = useLocation();
@@ -45,6 +45,12 @@ export function MeScreen() {
     roleCount: number;
   } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deletePreviewLoading, setDeletePreviewLoading] = useState(false);
+  const [pushPerm, setPushPerm] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof window !== 'undefined' && 'Notification' in window
+      ? Notification.permission
+      : 'unsupported',
+  );
 
   useEffect(() => {
     if (!profile) return;
@@ -107,11 +113,15 @@ export function MeScreen() {
 
   const openDeleteDialog = async () => {
     setDeleteOpen(true);
+    setDeletePreview(null);
+    setDeletePreviewLoading(true);
     try {
       const preview = await apiRequest<NonNullable<typeof deletePreview>>('/api/me/delete-preview');
       setDeletePreview(preview);
     } catch {
       setDeletePreview({ futureRegistrations: [], roleCount: 0 });
+    } finally {
+      setDeletePreviewLoading(false);
     }
   };
 
@@ -129,11 +139,12 @@ export function MeScreen() {
     }
   };
 
-  if (!authLoading && !profile) {
+  if (authLoading && !profile) {
     return (
       <div>
-        <AppHeader title="Me" />
+        <AppHeader title="Me" headingLevel="h1" />
         <div class="container-form stack-4">
+          <DetailSkeleton />
           <h1>Your account</h1>
           <p class="muted">
             Sign in to sync tickets across devices, register groups, and receive in-app alerts.
@@ -157,7 +168,7 @@ export function MeScreen() {
 
   return (
     <div>
-      <AppHeader title="Me" />
+      <AppHeader title="Me" headingLevel="h1" />
       <div class="container-form stack-6">
         {profile && !profile.profileComplete && (
           <Banner tone="warn" icon="user">
@@ -316,8 +327,12 @@ export function MeScreen() {
             <Button
               variant="secondary"
               compact
+              disabled={pushPerm === 'denied'}
               onClick={() => {
                 void subscribeToPush().then((res) => {
+                  if (typeof window !== 'undefined' && 'Notification' in window) {
+                    setPushPerm(Notification.permission);
+                  }
                   showToast(
                     res.ok ? 'Push notifications enabled on this device.' : res.message,
                     res.ok ? 'ok' : 'warn',
@@ -325,7 +340,11 @@ export function MeScreen() {
                 });
               }}
             >
-              Enable push on this device
+              {pushPerm === 'granted'
+                ? 'Push enabled (refresh subscription)'
+                : pushPerm === 'denied'
+                  ? 'Push blocked in browser settings'
+                  : 'Enable push on this device'}
             </Button>
           </section>
         )}
@@ -352,10 +371,14 @@ export function MeScreen() {
           title="Delete your account?"
           message="Your future registrations (including groups) will be cancelled, past records anonymised, and leadership roles removed. Unit events stay published."
           confirmLabel="Delete account"
-          loading={deleting}
+          loading={deleting || deletePreviewLoading}
+          dismissLabel="Keep account"
           onCancel={() => setDeleteOpen(false)}
           onConfirm={() => void confirmDelete()}
         >
+          {deletePreviewLoading && (
+            <p class="muted">Checking your registrations and roles...</p>
+          )}
           {deletePreview && (deletePreview.futureRegistrations.length > 0 || deletePreview.roleCount > 0) && (
             <div class="stack-2">
               {deletePreview.futureRegistrations.length > 0 && (

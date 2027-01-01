@@ -38,7 +38,7 @@ export function AlertsScreen() {
 
   return (
     <div>
-      <AppHeader backHref="/" title="Alerts" />
+      <AppHeader backHref="/" title="Alerts" headingLevel="h1" />
       <div class="container-reading">
         {!profile ? (
           <EmptyState

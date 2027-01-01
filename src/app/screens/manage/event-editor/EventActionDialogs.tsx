@@ -7,6 +7,7 @@ interface Props {
   preHideStatus: ManagedEvent['preHideStatus'];
   targetOccKey: string;
   deleteOpen: boolean;
+  actionBusy: boolean;
   setDeleteOpen: (open: boolean) => void;
   occCancelOpen: boolean;
   setOccCancelOpen: (open: boolean) => void;
@@ -30,6 +31,7 @@ export function EventActionDialogs({
   status,
   preHideStatus,
   targetOccKey,
+  actionBusy,
   deleteOpen,
   setDeleteOpen,
   occCancelOpen,
@@ -64,6 +66,7 @@ export function EventActionDialogs({
         title="Delete this draft?"
         message="This draft has not been published and will be permanently removed."
         confirmLabel="Delete draft"
+        loading={actionBusy}
         onCancel={() => setDeleteOpen(false)}
         onConfirm={() => void handleDeleteDraft()}
       />
@@ -73,6 +76,7 @@ export function EventActionDialogs({
         title="Cancel this occurrence?"
         message={`Cancelling ${targetOccKey.slice(0, 10)} notifies its registrants and leaves all other dates unchanged.`}
         confirmLabel="Cancel date"
+        loading={actionBusy}
         onCancel={() => setOccCancelOpen(false)}
         onConfirm={() => void handleCancelSingleOccurrence()}
       >
@@ -91,6 +95,7 @@ export function EventActionDialogs({
         title="Cancel this event?"
         message="Cancelling cannot be reversed. All live registrations will be cancelled and people will be notified."
         confirmLabel="Cancel event"
+        loading={actionBusy}
         onCancel={() => setCancelOpen(false)}
         onConfirm={() => void handleCancelEvent()}
       >
@@ -112,6 +117,7 @@ export function EventActionDialogs({
             : 'Hiding closes registration and pauses reminders and payment holds.'
         }
         confirmLabel={status === 'hidden' ? 'Unhide event' : 'Hide event'}
+        loading={actionBusy}
         danger={status !== 'hidden'}
         onCancel={() => setHideOpen(false)}
         onConfirm={() => void handleToggleHide()}

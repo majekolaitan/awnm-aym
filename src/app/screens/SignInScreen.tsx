@@ -295,6 +295,19 @@ export function SignInScreen() {
             >
               {cooldown > 0 ? `Request another code in ${cooldown}s` : 'Request another code'}
             </Button>
+            {cooldown > 0 && (
+              <Button
+                variant="quiet"
+                fullWidth
+                onClick={() => {
+                  setError(null);
+                  setOtp('');
+                  setStep('email');
+                }}
+              >
+                Change email address
+              </Button>
+            )}
           </form>
         )}
       </div>

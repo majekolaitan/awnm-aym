@@ -9,8 +9,16 @@
 
 .chips {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: var(--s2);
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+
+.chips::-webkit-scrollbar {
+  display: none;
 }
 
 .chip {
@@ -47,6 +55,10 @@
   justify-content: center;
 }
 
+.sheetSearch {
+  margin-bottom: var(--s3);
+}
+
 .sectionHeading {
   padding: var(--s2) var(--s4);
   background: var(--surface-2);
@@ -54,4 +66,11 @@
   font-weight: 700;
   color: var(--text);
   border-bottom: 1px solid var(--line);
+}
+
+@media (min-width: 768px) {
+  .chips {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
 }

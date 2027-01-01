@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { getPublicConfig } from '../lib/api';
 
 declare global {
@@ -59,6 +59,7 @@ export function Turnstile({
   const widgetIdRef = useRef<string | null>(null);
   const onTokenRef = useRef(onToken);
   onTokenRef.current = onToken;
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -72,10 +73,13 @@ export function Turnstile({
           sitekey: cfg.turnstileSiteKey,
           callback: (tok) => onTokenRef.current(tok),
           'expired-callback': () => onTokenRef.current(''),
-          'error-callback': () => onTokenRef.current(''),
+          'error-callback': () => {
+            onTokenRef.current('');
+            setLoadFailed(true);
+          },
         });
       } catch {
-        // Offline or blocked; parent form displays friendly message
+        setLoadFailed(true);
       }
     })();
 
@@ -98,5 +102,14 @@ export function Turnstile({
     }
   }, [resetKey]);
 
-  return <div ref={ref} class="turnstile-slot" />;
+  return (
+    <div>
+      <div ref={ref} class="turnstile-slot" />
+      {loadFailed && (
+        <p class="muted" role="alert">
+          Verification check could not load. Check your connection or disable content blockers and try again.
+        </p>
+      )}
+    </div>
+  );
 }
