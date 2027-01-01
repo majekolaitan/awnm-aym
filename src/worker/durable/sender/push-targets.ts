@@ -1,7 +1,7 @@
-import { and, eq, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { getDefaultFeedUnitIds } from '../../../shared/permissions';
 import type { Unit, UnitLevel } from '../../../shared/types';
-import type { AppDb } from '../../db';
+import { chunkArray, type AppDb } from '../../db';
 import {
   assignments,
   follows,
@@ -39,6 +39,7 @@ export interface PushPageOptions {
 export interface PushPageResult {
   targets: PushTarget[];
   hasMore: boolean;
+  nextCursorId?: string;
 }
 
 function paginateById(targets: PushTarget[], opts: PushPageOptions): PushPageResult {
@@ -59,13 +60,23 @@ async function filterByPref(
   if (!prefKey || rows.length === 0) {
     return rows.map(({ id, endpoint, p256dh, auth }) => ({ id, endpoint, p256dh, auth }));
   }
-  const prefRows = await db.select().from(profiles);
-  const prefMap = new Map(prefRows.map((p) => [p.userId, p]));
+  const userIds = Array.from(
+    new Set(rows.map((r) => r.userId).filter((id): id is string => id !== null)),
+  );
+  const prefMap = new Map<string, boolean>();
+  for (const chunk of chunkArray(userIds)) {
+    const prefRows = await db
+      .select({ userId: profiles.userId, pref: profiles[prefKey] })
+      .from(profiles)
+      .where(inArray(profiles.userId, chunk));
+    for (const p of prefRows) {
+      prefMap.set(p.userId, p.pref);
+    }
+  }
   return rows
     .filter((r) => {
       if (!r.userId) return true; // Guest push opt-ins always receive subscribed notifications
-      const p = prefMap.get(r.userId);
-      return p ? p[prefKey] : true;
+      return prefMap.get(r.userId) ?? true;
     })
     .map(({ id, endpoint, p256dh, auth }) => ({ id, endpoint, p256dh, auth }));
 }
@@ -151,39 +162,8 @@ export async function findTargetPushSubscriptions(
   }
 
   if (jobType === 'new_event_push' && payload.unitId) {
-    const allUnits = (await db.select().from(units)).map((u) => ({
-      id: u.id,
-      level: u.level as UnitLevel,
-      name: u.name,
-      parentId: u.parentId,
-      active: u.active,
-    })) as Unit[];
-    const allProfiles = await db.select().from(profiles);
-    const allAssignments = await db.select().from(assignments);
-    const assignByUser = new Map<string, typeof allAssignments>();
-    for (const a of allAssignments) {
-      const list = assignByUser.get(a.userId) ?? [];
-      list.push(a);
-      assignByUser.set(a.userId, list);
-    }
-
-    const eligibleUserIds = new Set<string>();
-    for (const p of allProfiles) {
-      if (!p.prefNewEvents) continue;
-      const feed = getDefaultFeedUnitIds(
-        allUnits,
-        p.districtId,
-        p.churchId,
-        (assignByUser.get(p.userId) ?? []).map((a) => ({
-          unitId: a.unitId,
-          role: a.role as 'church_leader' | 'district_leader' | 'zonal_leader' | 'mission_admin',
-        })),
-        false,
-      );
-      if (feed.has(payload.unitId)) eligibleUserIds.add(p.userId);
-    }
-
-    const subs = await db
+    const scanLimit = Math.max(page.limit * 5, 50);
+    const scanned = await db
       .select({
         id: pushSubscriptions.id,
         endpoint: pushSubscriptions.endpoint,
@@ -191,14 +171,99 @@ export async function findTargetPushSubscriptions(
         auth: pushSubscriptions.auth,
         userId: pushSubscriptions.userId,
       })
-      .from(pushSubscriptions);
+      .from(pushSubscriptions)
+      .where(
+        page.afterId
+          ? and(isNotNull(pushSubscriptions.userId), gt(pushSubscriptions.id, page.afterId))
+          : isNotNull(pushSubscriptions.userId),
+      )
+      .orderBy(asc(pushSubscriptions.id))
+      .limit(scanLimit + 1);
 
-    return paginateById(
-      subs
-        .filter((s) => s.userId !== null && eligibleUserIds.has(s.userId))
-        .map(({ id, endpoint, p256dh, auth }) => ({ id, endpoint, p256dh, auth })),
-      page,
+    const hasMoreScanned = scanned.length > scanLimit;
+    const windowRows = scanned.slice(0, scanLimit);
+    if (windowRows.length === 0) {
+      return { targets: [], hasMore: false };
+    }
+
+    const userIds = Array.from(
+      new Set(windowRows.map((s) => s.userId).filter((id): id is string => id !== null)),
     );
+
+    const allUnits = (await db.select().from(units)).map((u) => ({
+      id: u.id,
+      level: u.level as UnitLevel,
+      name: u.name,
+      parentId: u.parentId,
+      active: u.active,
+    })) as Unit[];
+
+    const profMap = new Map<string, { prefNewEvents: boolean; districtId: string; churchId: string | null }>();
+    const assignByUser = new Map<
+      string,
+      Array<{ unitId: string; role: 'church_leader' | 'district_leader' | 'zonal_leader' | 'mission_admin' }>
+    >();
+
+    for (const chunk of chunkArray(userIds)) {
+      const pRows = await db
+        .select({
+          userId: profiles.userId,
+          prefNewEvents: profiles.prefNewEvents,
+          districtId: profiles.districtId,
+          churchId: profiles.churchId,
+        })
+        .from(profiles)
+        .where(inArray(profiles.userId, chunk));
+      for (const p of pRows) profMap.set(p.userId, p);
+
+      const aRows = await db
+        .select({
+          userId: assignments.userId,
+          unitId: assignments.unitId,
+          role: assignments.role,
+        })
+        .from(assignments)
+        .where(inArray(assignments.userId, chunk));
+      for (const a of aRows) {
+        const list = assignByUser.get(a.userId) ?? [];
+        list.push({
+          unitId: a.unitId,
+          role: a.role as 'church_leader' | 'district_leader' | 'zonal_leader' | 'mission_admin',
+        });
+        assignByUser.set(a.userId, list);
+      }
+    }
+
+    const targets: PushTarget[] = [];
+    let lastCheckedId: string | undefined;
+    let hitTargetCap = false;
+
+    for (const sub of windowRows) {
+      lastCheckedId = sub.id;
+      const p = sub.userId ? profMap.get(sub.userId) : undefined;
+      if (!p || !p.prefNewEvents) continue;
+      const feed = getDefaultFeedUnitIds(
+        allUnits,
+        p.districtId,
+        p.churchId,
+        assignByUser.get(sub.userId!) ?? [],
+        false,
+      );
+      if (!feed.has(payload.unitId)) continue;
+
+      targets.push({ id: sub.id, endpoint: sub.endpoint, p256dh: sub.p256dh, auth: sub.auth });
+      if (targets.length >= page.limit) {
+        hitTargetCap = true;
+        break;
+      }
+    }
+
+    const hasRemainingInWindow = hitTargetCap && lastCheckedId !== windowRows[windowRows.length - 1]?.id;
+    return {
+      targets,
+      hasMore: hasRemainingInWindow || hasMoreScanned,
+      nextCursorId: lastCheckedId,
+    };
   }
 
   if (jobType === 'proof_submitted' && payload.unitId) {

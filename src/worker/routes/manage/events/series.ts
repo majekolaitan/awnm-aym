@@ -1,9 +1,10 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
-import { formatLagosDateKey, lagosLocalToUtcMs } from '../../../../shared/format';
+import { MAX_EVENT_DURATION_DAYS } from '../../../../shared/constants';
+import { formatLagosDateKey, isValidHttpUrl, lagosLocalToUtcMs } from '../../../../shared/format';
 import { canManageUnitEvents } from '../../../../shared/permissions';
-import { dayBeforeDateKey, describeRule } from '../../../../shared/recurrence';
+import { dayBeforeDateKey, describeRule, findOccurrenceByKey } from '../../../../shared/recurrence';
 import { eventExceptionWriteSchema, eventWriteSchema } from '../../../../shared/schemas';
 import { jsonError, type AppEnv } from '../../../auth/middleware';
 import { events, eventFamilies, exceptions, submissions } from '../../../db/schema';
@@ -56,6 +57,13 @@ eventSeriesRoutes.put('/events/:id/exceptions', async (c) => {
     return jsonError(c, 403, 'FORBIDDEN', 'You cannot edit this event.');
   }
 
+  if (existing.status !== 'published') {
+    return jsonError(c, 409, 'CONFLICT', 'Exceptions can only be edited on published series.');
+  }
+  if (!existing.recurrenceJson) {
+    return jsonError(c, 409, 'CONFLICT', 'Exceptions apply only to recurring series.');
+  }
+
   const parsed = v.safeParse(eventExceptionWriteSchema, await c.req.json().catch(() => ({})));
   if (!parsed.success) {
     return jsonError(c, 400, 'VALIDATION_ERROR', parsed.issues[0]?.message || 'Invalid exception.');
@@ -63,19 +71,20 @@ eventSeriesRoutes.put('/events/:id/exceptions', async (c) => {
   const input = parsed.output;
   const now = Date.now();
 
-  // Past occurrences cannot be changed (Spec §6)
-  const occMatch = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(input.occurrenceKey);
-  if (occMatch) {
-    const occStartMs = lagosLocalToUtcMs(
-      Number(occMatch[1]),
-      Number(occMatch[2]),
-      Number(occMatch[3]),
-      Number(occMatch[4]),
-      Number(occMatch[5]),
-    );
-    if (occStartMs < now) {
-      return jsonError(c, 409, 'CONFLICT', 'Past occurrences cannot be changed.');
-    }
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(input.occurrenceKey)) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Invalid occurrence key.');
+  }
+
+  const occMatch = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(input.occurrenceKey)!;
+  const occStartMs = lagosLocalToUtcMs(
+    Number(occMatch[1]),
+    Number(occMatch[2]),
+    Number(occMatch[3]),
+    Number(occMatch[4]),
+    Number(occMatch[5]),
+  );
+  if (occStartMs < now) {
+    return jsonError(c, 409, 'CONFLICT', 'Past occurrences cannot be changed.');
   }
 
   const fam = await db
@@ -83,6 +92,50 @@ eventSeriesRoutes.put('/events/:id/exceptions', async (c) => {
     .from(eventFamilies)
     .where(eq(eventFamilies.id, existing.familyId))
     .get();
+  if (!fam) {
+    return jsonError(c, 404, 'NOT_FOUND', 'Event family not found.');
+  }
+
+  const baseOcc = findOccurrenceByKey(mapPublicEvent(existing, fam, []), input.occurrenceKey);
+  if (!baseOcc) {
+    return jsonError(c, 404, 'NOT_FOUND', 'Occurrence date is not part of this series.');
+  }
+
+  const baseDurationMs = Math.max(60 * 1000, existing.endAt - existing.startAt);
+  const effStart = input.startAt ?? baseOcc.startAt;
+  const effEnd =
+    input.endAt ??
+    (input.startAt !== null ? input.startAt + baseDurationMs : baseOcc.endAt);
+  const effOnlineOnly = input.onlineOnly ?? existing.onlineOnly;
+  const effOnlineLink = (input.onlineLink ?? existing.onlineLink).trim();
+  const effVenue = (input.venue ?? existing.venue).trim();
+  const effTown = (input.town ?? existing.town).trim();
+
+  if (!input.cancelled) {
+    if (effEnd <= effStart) {
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'End time must be after start time.', {
+        endAt: 'End time must be after start time.',
+      });
+    }
+    if (effEnd - effStart > MAX_EVENT_DURATION_DAYS * 86400000) {
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'An occurrence cannot last more than 31 days.', {
+        endAt: 'An occurrence cannot last more than 31 days.',
+      });
+    }
+    if (effOnlineOnly && (!effOnlineLink || !isValidHttpUrl(effOnlineLink))) {
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Online-only events need an https link.', {
+        onlineLink: 'Enter a valid https:// link.',
+      });
+    }
+    if (!effOnlineOnly && effOnlineLink && !isValidHttpUrl(effOnlineLink)) {
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Online link must start with https://.', {
+        onlineLink: 'Enter a valid https:// link.',
+      });
+    }
+    if (!effOnlineOnly && (!effVenue || !effTown)) {
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Enter venue and town, or tick Online only.');
+    }
+  }
 
   const batchStmts: D1PreparedStatement[] = [
     c.env.DB.prepare(
@@ -154,15 +207,15 @@ eventSeriesRoutes.put('/events/:id/exceptions', async (c) => {
         now,
       }),
     );
-  } else if (fam) {
+  } else {
     batchStmts.push(
       ...buildNotifyOccurrenceUpdatedStatements(c.env.DB, {
         eventId: id,
         fam,
         occurrenceKey: input.occurrenceKey,
         title: input.title ?? existing.title,
-        startAt: input.startAt,
-        venue: input.venue,
+        startAt: effStart,
+        venue: effOnlineOnly ? 'Online' : effVenue,
         now,
       }),
     );

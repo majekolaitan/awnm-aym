@@ -119,7 +119,7 @@ export async function createDueReminders(
   db: AppDb,
   storage: DurableObjectStorage,
   now: number,
-): Promise<void> {
+): Promise<boolean> {
   const windowEnd = now + 8 * MS_PER_DAY;
   const pageSize = 50;
   const savedOffset = (await storage.get<number>('reminderScanOffset')) ?? 0;
@@ -142,7 +142,7 @@ export async function createDueReminders(
 
   if (activeEvents.length === 0) {
     if (savedOffset > 0) await storage.put('reminderScanOffset', 0);
-    return;
+    return false;
   }
 
   const nextOffset = activeEvents.length === pageSize ? savedOffset + pageSize : 0;
@@ -218,4 +218,6 @@ export async function createDueReminders(
       }
     }
   }
+
+  return nextOffset > 0;
 }

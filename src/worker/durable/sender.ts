@@ -37,7 +37,8 @@ export class SenderDO extends DurableObject<Env> {
     await sendHoldExpiryWarnings(db, now);
 
     // 3. Process due reminder creation for upcoming occurrences (next 8 days)
-    await createDueReminders(db, this.ctx.storage, now);
+    const moreReminders = await createDueReminders(db, this.ctx.storage, now);
+    if (moreReminders) hasMoreWork = true;
 
     // 4. Process up to PUSH_BATCH_SIZE queued push notifications for 1 job
     const moreJobs = await processJobsBatch(this.env, db, now);

@@ -12,17 +12,31 @@ function escapeIcs(value: string): string {
     .replace(/\r?\n/g, '\\n');
 }
 
+const utf8Encoder = new TextEncoder();
+
 function foldLine(line: string): string {
-  if (line.length <= 75) return line;
+  if (utf8Encoder.encode(line).byteLength <= 75) return line;
   const parts: string[] = [];
-  let i = 0;
-  parts.push(line.slice(0, 75));
-  i = 75;
-  while (i < line.length) {
-    parts.push(` ${line.slice(i, i + 74)}`);
-    i += 74;
+  let current = '';
+  let currentBytes = 0;
+  let limit = 75;
+
+  for (const ch of Array.from(line)) {
+    const chBytes = utf8Encoder.encode(ch).byteLength;
+    if (currentBytes + chBytes > limit && current.length > 0) {
+      parts.push(current);
+      current = ch;
+      currentBytes = chBytes;
+      limit = 74; // Continuation line begins with a single space octet
+    } else {
+      current += ch;
+      currentBytes += chBytes;
+    }
   }
-  return parts.join('\r\n');
+  if (current.length > 0) {
+    parts.push(current);
+  }
+  return parts.join('\r\n ');
 }
 
 function formatLagosIcsDateTime(ms: number): string {
@@ -59,7 +73,12 @@ function parseOccKeyToIcs(occKey: string, allDay: boolean): string {
   return `${m[1]}${m[2]}${m[3]}T${m[4]}${m[5]}00`;
 }
 
-function buildRRule(rule: RecurrenceRule, startAt: number, seriesEndDate: string | null): string {
+function buildRRule(
+  rule: RecurrenceRule,
+  startAt: number,
+  seriesEndDate: string | null,
+  allDay: boolean,
+): string {
   const parts: string[] = [];
   if (rule.freq === 'daily') {
     parts.push('FREQ=DAILY');
@@ -91,7 +110,8 @@ function buildRRule(rule: RecurrenceRule, startAt: number, seriesEndDate: string
         : null;
 
   if (effectiveUntil) {
-    parts.push(`UNTIL=${effectiveUntil.replace(/-/g, '')}T225959Z`);
+    const ymd = effectiveUntil.replace(/-/g, '');
+    parts.push(allDay ? `UNTIL=${ymd}` : `UNTIL=${ymd}T225959Z`);
   } else if (rule.endMode === 'count' && rule.count) {
     parts.push(`COUNT=${rule.count}`);
   }
@@ -127,7 +147,7 @@ function buildVEventLines(
   const lines: string[] = ['BEGIN:VEVENT', `UID:${uid}`, `DTSTAMP:${dtStamp}`];
 
   if (excOverride) {
-    if (allDay) {
+    if (ev.allDay) {
       lines.push(`RECURRENCE-ID;VALUE=DATE:${parseOccKeyToIcs(excOverride.occurrenceKey, true)}`);
     } else {
       lines.push(`RECURRENCE-ID;TZID=${APP_TIMEZONE}:${parseOccKeyToIcs(excOverride.occurrenceKey, false)}`);
@@ -155,7 +175,7 @@ function buildVEventLines(
   }
 
   if (!excOverride && ev.recurrence) {
-    lines.push(buildRRule(ev.recurrence, ev.startAt, ev.seriesEndDate));
+    lines.push(buildRRule(ev.recurrence, ev.startAt, ev.seriesEndDate, ev.allDay));
     const cancelled = ev.exceptions.filter((e) => e.cancelled);
     if (cancelled.length > 0) {
       const vals = cancelled.map((e) => parseOccKeyToIcs(e.occurrenceKey, ev.allDay));

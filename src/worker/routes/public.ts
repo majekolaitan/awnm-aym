@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { extractEventCodeFromParam } from '../../shared/format';
-import { expand } from '../../shared/recurrence';
+import { expand, findOccurrenceByKey, getNextOccurrence } from '../../shared/recurrence';
 import type { PublicEvent } from '../../shared/types';
 import { jsonError, type AppEnv } from '../auth/middleware';
 import { events, eventFamilies } from '../db/schema';
@@ -162,12 +162,32 @@ publicRoutes.get('/events/:code', async (c) => {
         }
       : null;
 
-  const availability = await getAvailability(
-    db,
-    selected.pub,
-    selected.pub.recurrence ? occKeyParam : 'single',
-    bank,
-  );
+  let effectiveOccKey = selected.pub.recurrence ? '' : 'single';
+  if (selected.pub.recurrence) {
+    if (occKeyParam && occKeyParam !== 'single') {
+      effectiveOccKey = occKeyParam;
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(matchDate)) {
+      const approx = Date.parse(`${matchDate}T00:00:00Z`);
+      if (!Number.isNaN(approx)) {
+        const matchedOcc = expand(
+          selected.pub,
+          selected.pub.exceptions,
+          approx - 2 * 86400000,
+          approx + 3 * 86400000,
+        ).find((o) => o.date === matchDate || o.originalDate === matchDate);
+        effectiveOccKey = matchedOcc?.occurrenceKey ?? '';
+      }
+    }
+    if (!effectiveOccKey) {
+      const now = Date.now();
+      const nextOcc =
+        getNextOccurrence(selected.pub, now - 86400000) ??
+        getNextOccurrence(selected.pub, selected.pub.startAt - 86400000);
+      effectiveOccKey = nextOcc?.occurrenceKey ?? 'single';
+    }
+  }
+
+  const availability = await getAvailability(db, selected.pub, effectiveOccKey, bank);
 
   return c.json({
     event: selected.pub,
@@ -213,19 +233,11 @@ publicRoutes.get('/events/:code/calendar.ics', async (c) => {
   if (occKey && occKey !== 'all') {
     let foundOcc: { ev: PublicEvent; occ: ReturnType<typeof expand>[number] } | null = null;
     for (const ev of pubEvents) {
-      if (occKey === 'single' && !ev.recurrence) {
-        const list = expand(ev, ev.exceptions, ev.startAt - 86400000, ev.endAt + 86400000);
-        if (list[0]) foundOcc = { ev, occ: list[0] };
-      } else {
-        const m = /^(\d{4})-(\d{2})-(\d{2})T/.exec(occKey);
-        if (m) {
-          const approx = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0);
-          const list = expand(ev, ev.exceptions, approx - 2 * 86400000, approx + 3 * 86400000);
-          const hit = list.find((o) => o.occurrenceKey === occKey);
-          if (hit) foundOcc = { ev, occ: hit };
-        }
+      const hit = findOccurrenceByKey(ev, occKey);
+      if (hit) {
+        foundOcc = { ev, occ: hit };
+        break;
       }
-      if (foundOcc) break;
     }
     if (!foundOcc) return jsonError(c, 404, 'NOT_FOUND', 'Occurrence not found.');
     ics = buildIcsCalendar({

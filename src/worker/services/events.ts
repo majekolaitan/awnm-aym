@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { DEFAULT_REMINDERS } from '../../shared/constants';
 import { lagosLocalToUtcMs } from '../../shared/format';
-import { expand } from '../../shared/recurrence';
+import { findOccurrenceByKey } from '../../shared/recurrence';
 import type {
   AvailabilityInfo,
   EventException,
@@ -279,36 +279,10 @@ export async function getAvailability(
   const capacity = ev.registration.capacity;
   const placesLeft = capacity === null ? null : Math.max(0, capacity - taken);
 
-  let occStart = ev.startAt;
-  let occEnd = ev.endAt;
-  let occCancelled = ev.status === 'cancelled';
-
-  if (ev.recurrence && occKey !== 'single') {
-    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(occKey);
-    if (match) {
-      const approx = Date.UTC(
-        Number(match[1]),
-        Number(match[2]) - 1,
-        Number(match[3]),
-        0,
-        0,
-      );
-      const occs = expand(ev, ev.exceptions, approx - 2 * 86400000, approx + 3 * 86400000);
-      const found = occs.find((o) => o.occurrenceKey === occKey);
-      if (found) {
-        occStart = found.startAt;
-        occEnd = found.endAt;
-        occCancelled = found.cancelled;
-      }
-    }
-  } else {
-    const singleExc = ev.exceptions.find((e) => e.occurrenceKey === 'single');
-    if (singleExc) {
-      if (singleExc.startAt !== null) occStart = singleExc.startAt;
-      if (singleExc.endAt !== null) occEnd = singleExc.endAt;
-      if (singleExc.cancelled) occCancelled = true;
-    }
-  }
+  const resolvedOcc = findOccurrenceByKey(ev, occKey);
+  const occStart = resolvedOcc?.startAt ?? ev.startAt;
+  const occEnd = resolvedOcc?.endAt ?? ev.endAt;
+  const occCancelled = resolvedOcc?.cancelled ?? ev.status === 'cancelled';
 
   const opensAt = ev.recurrence
     ? occStart - ev.registration.seriesOpensDaysBefore * 24 * 60 * 60 * 1000

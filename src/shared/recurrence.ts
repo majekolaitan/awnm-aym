@@ -110,8 +110,13 @@ function makeOccurrence(
   origEndMs: number,
   exc: EventException | undefined,
 ): EventOccurrence {
+  const durationMs = Math.max(60 * 1000, origEndMs - origStartMs);
   const startAt = exc?.startAt ?? origStartMs;
-  const endAt = exc?.endAt ?? origEndMs;
+  const endAt =
+    exc?.endAt ??
+    (exc?.startAt !== null && exc?.startAt !== undefined
+      ? exc.startAt + durationMs
+      : origEndMs);
   const allDay = exc?.allDay ?? event.allDay;
   const cancelled = event.status === 'cancelled' || Boolean(exc?.cancelled);
 
@@ -393,4 +398,47 @@ export function getNextOccurrence(
   const endMs = afterMs + Math.min(windowDays, MAX_EXPAND_DAYS) * MS_PER_DAY;
   const list = expand(event, event.exceptions, afterMs, endMs);
   return list[0] ?? null;
+}
+
+/**
+ * Looks up a single occurrence by its key ('single' or 'YYYY-MM-DDTHH:mm').
+ * Centers the expand() window on an exception's moved start time so occurrences
+ * shifted more than 2–3 days still resolve.
+ */
+export function findOccurrenceByKey(
+  event: PublicEvent,
+  occKey: string,
+): EventOccurrence | null {
+  if (!event.recurrence) {
+    if (occKey !== 'single') return null;
+    const singleExc = event.exceptions.find((e) => e.occurrenceKey === 'single');
+    const winStart = Math.min(event.startAt, singleExc?.startAt ?? event.startAt) - MS_PER_DAY;
+    const winEnd =
+      Math.max(event.endAt, singleExc?.endAt ?? singleExc?.startAt ?? event.endAt) + MS_PER_DAY;
+    const list = expand(event, event.exceptions, winStart, winEnd);
+    return list[0] ?? null;
+  }
+
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(occKey);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) {
+    return null;
+  }
+
+  const exc = event.exceptions.find((e) => e.occurrenceKey === occKey);
+  const approx = Date.UTC(year, month - 1, day, 0, 0);
+  const targetStart = exc?.startAt ?? approx;
+  const targetEnd = exc?.endAt ?? targetStart;
+  const list = expand(
+    event,
+    event.exceptions,
+    targetStart - 2 * MS_PER_DAY,
+    targetEnd + 3 * MS_PER_DAY,
+  );
+  return list.find((o) => o.occurrenceKey === occKey) ?? null;
 }

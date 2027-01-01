@@ -1,4 +1,4 @@
-import { expand } from '@shared/recurrence';
+import { findOccurrenceByKey, getNextOccurrence } from '@shared/recurrence';
 import type {
   AgeGroup,
   BankAccount,
@@ -74,18 +74,11 @@ export function resolveSelectedOccurrence(
 ): EventOccurrence | null {
   if (!event) return null;
   if (!event.recurrence) {
-    const list = expand(event, event.exceptions, event.startAt - 86400000, event.endAt + 86400000);
-    return list[0] ?? null;
+    return findOccurrenceByKey(event, 'single');
   }
-  const m = /^(\d{4})-(\d{2})-(\d{2})T/.exec(occParam);
-  if (m) {
-    const approx = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0);
-    const list = expand(event, event.exceptions, approx - 2 * 86400000, approx + 3 * 86400000);
-    const hit = list.find((o) => o.occurrenceKey === occParam);
-    if (hit) return hit;
-  }
-  const list = expand(event, event.exceptions, Date.now() - 86400000, Date.now() + 185 * 86400000);
-  return list[0] ?? null;
+  const matched = findOccurrenceByKey(event, occParam);
+  if (matched) return matched;
+  return getNextOccurrence(event, Date.now() - 86400000);
 }
 
 export function getOccurrenceDisplay(

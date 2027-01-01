@@ -55,6 +55,7 @@ export class CatalogueDO extends DurableObject<Env> {
 
     const unitRows = await db.select().from(units);
     const catRows = await db.select().from(categories);
+    const cutoffDateStr = new Date(pastCutoff).toISOString().slice(0, 10);
     const eventRows = await db
       .select()
       .from(events)
@@ -62,23 +63,17 @@ export class CatalogueDO extends DurableObject<Env> {
         and(
           inArray(events.status, ['published', 'cancelled']),
           or(
-            gte(events.endAt, pastCutoff),
-            sql`${events.recurrenceJson} IS NOT NULL`,
-            isNull(events.seriesEndDate),
+            and(sql`${events.recurrenceJson} IS NULL`, gte(events.endAt, pastCutoff)),
+            and(
+              sql`${events.recurrenceJson} IS NOT NULL`,
+              or(isNull(events.seriesEndDate), gte(events.seriesEndDate, cutoffDateStr)),
+            ),
           ),
         ),
       );
 
-    // Filter out ended recurring segments older than pastWindowDays
-    const cutoffDateStr = new Date(pastCutoff).toISOString().slice(0, 10);
-    const activeEventRows = eventRows.filter((ev) => {
-      if (!ev.recurrenceJson) return ev.endAt >= pastCutoff;
-      if (ev.seriesEndDate && ev.seriesEndDate < cutoffDateStr) return false;
-      return true;
-    });
-
-    const related = await loadEventsWithFamiliesAndExceptions(db, activeEventRows);
-    const publicEvents = activeEventRows
+    const related = await loadEventsWithFamiliesAndExceptions(db, eventRows);
+    const publicEvents = eventRows
       .map((ev) => {
         const rel = related.get(ev.id);
         return rel ? mapPublicEvent(ev, rel.fam, rel.excs) : null;

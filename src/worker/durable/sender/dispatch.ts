@@ -81,11 +81,12 @@ export async function processJobsBatch(env: Env, db: AppDb, now: number): Promis
     limit: PUSH_BATCH_SIZE,
   });
   const slice = page.targets;
-  const lastId = slice[slice.length - 1]?.id;
+  const lastId = page.nextCursorId ?? slice[slice.length - 1]?.id;
 
-  // Persist keyset cursor BEFORE sending so deletions/inserts or crashes never skip or double-send
+  // Persist keyset cursor BEFORE sending so deletions/inserts or crashes never skip or double-send.
+  // Do not increment `attempts` on normal pagination batches (Admin Usage reads attempts >= 3 as failed).
   const nextPos = job.position + slice.length;
-  const finished = slice.length === 0 || !page.hasMore || !lastId;
+  const finished = !page.hasMore || !lastId;
   const nextPayload: JobPayload = finished ? payload : { ...payload, afterSubId: lastId };
 
   await db
@@ -94,7 +95,6 @@ export async function processJobsBatch(env: Env, db: AppDb, now: number): Promis
       position: nextPos,
       payloadJson: JSON.stringify(nextPayload),
       doneAt: finished ? now : null,
-      attempts: job.attempts + 1,
       updatedAt: now,
     })
     .where(eq(jobs.id, job.id));

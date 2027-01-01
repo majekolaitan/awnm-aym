@@ -1,7 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import type * as v from 'valibot';
 import { normalizeName, normalizeNigerianPhone } from '../../../shared/format';
-import { expand } from '../../../shared/recurrence';
+import { findOccurrenceByKey } from '../../../shared/recurrence';
 import type { registrationSubmitSchema } from '../../../shared/schemas';
 import type { AppEnv } from '../../auth/middleware';
 import { attendees, events, eventFamilies, submissions } from '../../db/schema';
@@ -26,8 +26,6 @@ export interface NormalizedAttendee {
   guardianPhone: string | null;
   guardianConsentedAt: number | null;
 }
-
-const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 export async function resolveTargetSegment(
   db: AppDb,
@@ -65,56 +63,13 @@ export async function resolveTargetSegment(
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
   for (const s of segList) {
-    if (!s.pub.recurrence) {
-      if (occurrenceKey !== 'single') continue;
-      const singleExc = s.pub.exceptions.find((e) => e.occurrenceKey === 'single');
-      const winStart = Math.min(s.pub.startAt, singleExc?.startAt ?? s.pub.startAt) - MS_PER_DAY;
-      const winEnd =
-        Math.max(s.pub.endAt, singleExc?.endAt ?? singleExc?.startAt ?? s.pub.endAt) + MS_PER_DAY;
-      const list = expand(s.pub, s.pub.exceptions, winStart, winEnd);
-      const hit = list[0];
-      if (!hit) continue;
-      return {
-        ok: true,
-        evRow: s.row,
-        evPub: s.pub,
-        occKey: 'single',
-        occStart: hit.startAt,
-        occEnd: hit.endAt,
-        occTitle: hit.title,
-      };
-    }
-
-    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(occurrenceKey);
-    if (!m) continue;
-    const year = Number(m[1]);
-    const month = Number(m[2]);
-    const day = Number(m[3]);
-    const hour = Number(m[4]);
-    const minute = Number(m[5]);
-    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) {
-      continue;
-    }
-
-    // If an exception moved this occurrence, center the window on the moved date
-    // so occurrences shifted beyond a few days (or >186 days) still resolve.
-    const exc = s.pub.exceptions.find((e) => e.occurrenceKey === occurrenceKey);
-    const approx = Date.UTC(year, month - 1, day, 0, 0);
-    const targetStart = exc?.startAt ?? approx;
-    const targetEnd = exc?.endAt ?? targetStart;
-    const list = expand(
-      s.pub,
-      s.pub.exceptions,
-      targetStart - 2 * MS_PER_DAY,
-      targetEnd + 3 * MS_PER_DAY,
-    );
-    const hit = list.find((o) => o.occurrenceKey === occurrenceKey);
+    const hit = findOccurrenceByKey(s.pub, occurrenceKey);
     if (hit) {
       return {
         ok: true,
         evRow: s.row,
         evPub: s.pub,
-        occKey: occurrenceKey,
+        occKey: hit.occurrenceKey,
         occStart: hit.startAt,
         occEnd: hit.endAt,
         occTitle: hit.title,

@@ -189,7 +189,10 @@ eventCrudRoutes.put('/events/:id', async (c) => {
   if (existing.status === 'cancelled') {
     return jsonError(c, 409, 'CONFLICT', 'A cancelled event cannot be edited.');
   }
-  if (!existing.recurrenceJson && existing.endAt < Date.now() && existing.status === 'published') {
+  const wasPublishedLike =
+    existing.status === 'published' ||
+    (existing.status === 'hidden' && existing.preHideStatus === 'published');
+  if (!existing.recurrenceJson && existing.endAt < Date.now() && wasPublishedLike) {
     return jsonError(c, 409, 'CONFLICT', 'Past events are read-only.');
   }
 
@@ -214,8 +217,8 @@ eventCrudRoutes.put('/events/:id', async (c) => {
     );
   }
 
-  // Published events cannot be reverted to draft (cancel or hide instead)
-  if (existing.status === 'published' && input.status === 'draft') {
+  // Published (or hidden-published) events cannot be reverted to draft (cancel or hide instead)
+  if (wasPublishedLike && input.status === 'draft') {
     return jsonError(
       c,
       409,
@@ -224,8 +227,8 @@ eventCrudRoutes.put('/events/:id', async (c) => {
     );
   }
 
-  // Published one-off cannot become a series, or series a one-off
-  if (existing.status === 'published') {
+  // Published (or hidden-published) one-off cannot become a series, or series a one-off
+  if (wasPublishedLike) {
     const wasSeries = existing.recurrenceJson !== null;
     const isSeries = input.recurrence !== null;
     if (wasSeries !== isSeries) {
@@ -266,7 +269,11 @@ eventCrudRoutes.put('/events/:id', async (c) => {
   const dateOrVenueChanged =
     scheduleChanged ||
     existing.onlineOnly !== input.onlineOnly ||
-    existing.venue !== (input.onlineOnly ? '' : input.venue);
+    existing.venue !== (input.onlineOnly ? '' : input.venue) ||
+    existing.street !== (input.onlineOnly ? '' : input.street) ||
+    existing.town !== (input.onlineOnly ? '' : input.town) ||
+    existing.state !== input.state ||
+    existing.onlineLink !== input.onlineLink;
   const firstPublish = existing.status === 'draft' && input.status === 'published';
 
   // Verify and plan occurrenceKey migration for whole-series schedule edits
