@@ -13,7 +13,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate:local": "wrangler d1 migrations apply ay-events-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply ay-events-db --remote",
-    "db:seed:local": "wrangler d1 execute ay-events-db --local --file=scripts/seed-local.sql",
+    "db:seed:local": "node scripts/reset-seed.mjs",
     "deploy": "vite build && wrangler deploy"
   },
   "dependencies": {

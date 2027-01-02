@@ -27,13 +27,19 @@ const units = [
 ];
 
 const cats = [
-  ['cat-programmes', 'AY Programmes', '#1D4ED8', 1],
-  ['cat-camp-meeting', 'Camps & Camp Meetings', '#15803D', 2],
-  ['cat-retreat-convention', 'Retreats & Conventions', '#7C3AED', 3],
-  ['cat-leadership-training', 'Leadership & Training', '#0369A1', 4],
-  ['cat-evangelism-prayer', 'Evangelism & Prayer', '#BE123C', 5],
-  ['cat-special-events', 'Special Events & Ceremonies', '#A16207', 6],
-  ['cat-social-recreation', 'Sports & Social Activities', '#047857', 7],
+  ['cat-ay-programme', 'AY Programme', '#1D4ED8', 1],
+  ['cat-camp-meeting', 'Camp Meeting', '#15803D', 2],
+  ['cat-retreat', 'Retreat', '#7C3AED', 3],
+  ['cat-convention', 'Convention/Congress', '#B45309', 4],
+  ['cat-camporee', 'Camporee', '#4D7C0F', 5],
+  ['cat-leaders-meeting', "Leaders' Meeting", '#0F766E', 6],
+  ['cat-training', 'Training', '#0369A1', 7],
+  ['cat-evangelism', 'Evangelism & Outreach', '#BE123C', 8],
+  ['cat-week-of-prayer', 'Week of Prayer', '#6D28D9', 9],
+  ['cat-special-sabbath', 'Special Sabbath', '#A16207', 10],
+  ['cat-investiture', 'Investiture', '#C2410C', 11],
+  ['cat-sports-social', 'Sports & Social', '#047857', 12],
+  ['cat-other', 'Other', '#4B5563', 13],
 ];
 
 const adminUserId = 'usr-super-admin';

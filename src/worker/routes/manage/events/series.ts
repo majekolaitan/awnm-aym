@@ -538,6 +538,11 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
     return c.json({ ok: true, editedWholeSeries: true });
   }
 
+  const todayKey = formatLagosDateKey(now);
+  if (splitDate < todayKey) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Split date cannot be in the past.');
+  }
+
   // When splitting after the first occurrence, the new segment cannot start before splitDate
   const newStartDateKey = formatLagosDateKey(input.startAt);
   if (newStartDateKey < splitDate) {
@@ -572,12 +577,16 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
     );
 
   const newEventId = randomId('ev');
-  let effectiveRecurrence = input.recurrence;
+  const baseRecurrence = input.recurrence;
+  if (!baseRecurrence) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Provide valid series details.');
+  }
+  let effectiveRecurrence = baseRecurrence;
   let effectiveRecurrenceJson = nextRecurrenceJson;
-  if (input.recurrence.endMode === 'count' && typeof input.recurrence.count === 'number') {
+  if (baseRecurrence.endMode === 'count' && typeof baseRecurrence.count === 'number') {
     const existingPub = mapPublicEvent(existing, fam, []);
     const priorCount = countOccurrencesBeforeDate(existingPub, splitDate);
-    const remainingCount = input.recurrence.count - priorCount;
+    const remainingCount = baseRecurrence.count - priorCount;
     if (remainingCount < 1) {
       return jsonError(
         c,
@@ -586,7 +595,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
         'No occurrences remain with that count after splitting.',
       );
     }
-    effectiveRecurrence = { ...input.recurrence, count: remainingCount };
+    effectiveRecurrence = { ...baseRecurrence, count: remainingCount };
     effectiveRecurrenceJson = JSON.stringify(effectiveRecurrence);
   }
 

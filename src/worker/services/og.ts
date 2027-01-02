@@ -15,7 +15,7 @@ export async function serveEventPageWithOg(
 
   let title = env.APP_NAME || 'AY Events & Programmes';
   let description = 'Adventist Youth Ministries, Abuja West Nigeria Mission.';
-  let imageUrl = new URL('/icons/og-default.svg', request.url).toString();
+  let imageUrl = new URL('/icons/og-default.png', request.url).toString();
 
   try {
     const catId = env.CATALOGUE.idFromName('singleton');

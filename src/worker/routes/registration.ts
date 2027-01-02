@@ -214,12 +214,14 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
     : submissionEmail;
 
   let contactPhone = requestPhone;
-  if (input.mode === 'self' && user) {
+  if (user) {
     const prof = await db.select().from(profiles).where(eq(profiles.userId, user.id)).get();
-    if (!prof || !prof.adultConfirmed || !prof.districtId) {
+    if (!prof || !prof.adultConfirmed || !prof.districtId || !prof.consentVersion) {
       return jsonError(c, 400, 'VALIDATION_ERROR', 'Complete your profile before registering.');
     }
-    if (!contactPhone && prof.phone) contactPhone = prof.phone;
+    if (input.mode === 'self' && !contactPhone && prof.phone) {
+      contactPhone = prof.phone;
+    }
   }
 
   const now = Date.now();
