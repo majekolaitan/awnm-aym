@@ -1,26 +1,10 @@
-**Partially — H4 still exists on the "this and following" split path, and the bank comparison is still duplicated.**
+import { EMAIL_DROP_AFTER_MS } from '../../../../shared/constants';
+import type { BankAccount, Unit } from '../../../../shared/types';
+import type { events } from '../../../db/schema';
+import { randomId } from '../../../services/crypto';
+import { renderEmailHtml } from '../../../services/email';
+import { clip } from './helpers';
 
-Checking the current files:
-- **`PUT /events/:id` (`crud.ts`)** calls `notifyEventBankChanged` (only when `existing.status === 'published'`, so editing bank details on a `hidden` event skips alerts).
-- **`POST /events/:id/split` (`series.ts`), Branch 1 (`splitDate <= firstDateKey`, whole series)** *does* already call `notifyEventBankChanged`.
-- **`POST /events/:id/split` (`series.ts`), Branch 2 (`splitDate > firstDateKey`, this and following)** **does not check or notify at all** when creating `newEventId` and moving future `pending_payment` submissions to it.
-- Both `crud.ts` and `series.ts` duplicate the 3-field `bankChanged` comparison, and call `notifyEventBankChanged` as a separate batch after the update instead of atomically inside the write batch.
-
----
-
-### Fix: Single atomic helper used by every write path
-
-#### 1. `src/worker/routes/manage/event-notifications.ts`
-
-Import `BankAccount`:
-
-```ts
-import type { BankAccount, Unit } from '../../../shared/types';
-```
-
-Replace `notifyEventBankChanged` with `hasEventBankChanged` + `buildEventBankChangedStatementsIfChanged` (building SQL statements that run inside the caller's atomic `rawDb.batch(...)`, matching `buildEventScheduleChangedStatements`):
-
-```ts
 export function hasEventBankChanged(
   existing: Pick<
     typeof events.$inferSelect,
@@ -211,70 +195,3 @@ export function buildEventBankChangedStatementsIfChanged(
       ),
   ];
 }
-```
-
----
-
-#### 2. `src/worker/routes/manage/events/crud.ts`
-
-1. Swap the import from `notifyEventBankChanged` to `buildEventBankChangedStatementsIfChanged`.
-2. Delete the local `const bankChanged = ...` variable.
-3. Spread the helper into `batchStmts` (right after `buildEventUpdateStatement` / `buildKeyRemapStatements`):
-
-```ts
-    ...buildEventBankChangedStatementsIfChanged(rawDb, {
-      existing,
-      nextBank: input.bank,
-      actor: user,
-      unit,
-      eventId: id,
-      title: input.title,
-      now,
-      guardVersion: nextVersion,
-    }),
-```
-
-4. Delete the separate post-batch `if (bankChanged && existing.status === 'published') { await notifyEventBankChanged(...); }` block.
-
----
-
-#### 3. `src/worker/routes/manage/events/series.ts`
-
-1. Swap the import from `notifyEventBankChanged` to `buildEventBankChangedStatementsIfChanged`.
-2. Delete the local `const bankChanged = ...` variable.
-3. In **Branch 1 (`splitDate <= firstDateKey`, whole series)**, remove the post-batch `if (bankChanged ...)` call and spread the helper into `batchStmts`:
-
-```ts
-    ...buildEventBankChangedStatementsIfChanged(rawDb, {
-      existing,
-      nextBank: input.bank,
-      actor: user,
-      unit,
-      eventId: id,
-      title: input.title,
-      now,
-      guardVersion: nextVersion,
-    }),
-```
-
-4. In **Branch 2 (`splitDate > firstDateKey`, this and following)**, spread the helper into `batchStmts` **after** the `UPDATE submissions` statement (so it alerts the `pending_payment` registrations that were just moved onto `newEventId`, without alerting unaffected earlier dates on `id`):
-
-```ts
-    ...buildEventBankChangedStatementsIfChanged(rawDb, {
-      existing,
-      nextBank: input.bank,
-      actor: user,
-      unit,
-      eventId: newEventId,
-      title: input.title,
-      now,
-      requireEventExists: true,
-    }),
-```
-
----
-
-### Notes
-- `PUT /events/:id/exceptions` does not accept bank fields, and `POST /events` only creates new events, so `crud.ts` `PUT` and both branches of `series.ts` `POST /split` cover every event bank write path.
-- Checking `existing.status === 'draft'` inside the helper also catches bank edits made while an event is `hidden` (preventing silent edits before an admin unhides it).
-- Because the statements run in the same `rawDb.batch(...)` with `guardVersion` / `requireEventExists`, stale-version conflicts never emit spurious fraud alerts, and `wakeSender(c.env.SENDER)` is already called in `waitUntil` on all three paths.

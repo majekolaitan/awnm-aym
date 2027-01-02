@@ -6,8 +6,6 @@ public/icons/og-default.svg
 
 *.tsbuildinfo
 migrations/*
-scripts/seed-local.sql
-scripts/reset-seed.mjs
 
 # Additional generated build output
 build/

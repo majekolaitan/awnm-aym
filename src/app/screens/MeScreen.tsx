@@ -143,8 +143,18 @@ export function MeScreen() {
     return (
       <div>
         <AppHeader title="Me" headingLevel="h1" />
-        <div class="container-form stack-4">
+        <div class="container-form">
           <DetailSkeleton />
+        </div>
+      </div>
+    );
+  }
+
+  if (!authLoading && !profile) {
+    return (
+      <div>
+        <AppHeader title="Me" />
+        <div class="container-form stack-4">
           <h1>Your account</h1>
           <p class="muted">
             Sign in to sync tickets across devices, register groups, and receive in-app alerts.
