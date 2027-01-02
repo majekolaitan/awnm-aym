@@ -31,10 +31,12 @@ export class SenderDO extends DurableObject<Env> {
     let hasMoreWork = false;
 
     // 1. Expire unpaid holds past holdExpiresAt (skip hidden events)
-    await expireOverdueHolds(db, now);
+    const moreExpired = await expireOverdueHolds(db, now);
+    if (moreExpired) hasMoreWork = true;
 
     // 2. Warn holders with holds >= 24h ending within 12h
-    await sendHoldExpiryWarnings(db, now);
+    const moreWarnings = await sendHoldExpiryWarnings(db, now);
+    if (moreWarnings) hasMoreWork = true;
 
     // 3. Process due reminder creation for upcoming occurrences (next 8 days)
     const moreReminders = await createDueReminders(db, this.ctx.storage, now);

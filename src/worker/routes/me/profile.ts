@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import { CONSENT_VERSION } from '../../../shared/constants';
@@ -6,13 +6,9 @@ import { normalizeNigerianPhone } from '../../../shared/format';
 import { notificationPrefsSchema, profileWriteSchema } from '../../../shared/schemas';
 import { jsonError, requireAuth, type AppEnv } from '../../auth/middleware';
 import {
-  assignments,
-  attendees,
   events,
   exceptions,
-  follows,
   profiles,
-  pushSubscriptions,
   submissions,
   units,
   user as userTable,
@@ -292,80 +288,98 @@ profileRoutes.delete('/me', requireAuth, async (c) => {
 
   const liveStatuses = ['pending_payment', 'proof_submitted', 'confirmed'];
   const userSubs = await loadUserSubmissionsWithResolved(db, authUser.id, false);
+
+  const futureLiveIds: string[] = [];
+  const otherSubIds: string[] = [];
   for (const s of userSubs) {
-    const isLive = liveStatuses.includes(s.status);
-    if (s.resolved.startAt > now && isLive) {
-      await db
-        .update(submissions)
-        .set({
-          status: 'cancelled',
-          userId: null,
-          email: null,
-          phone: null,
-          senderName: sql<string | null>`CASE
-            WHEN ${submissions.refundToArrange} = 1 OR (${submissions.status} IN ('confirmed', 'proof_submitted') AND ${submissions.feeKobo} > 0)
-            THEN ${submissions.senderName}
-            ELSE NULL
-          END`,
-          txRef: sql<string | null>`CASE
-            WHEN ${submissions.refundToArrange} = 1 OR (${submissions.status} IN ('confirmed', 'proof_submitted') AND ${submissions.feeKobo} > 0)
-            THEN ${submissions.txRef}
-            ELSE NULL
-          END`,
-          refundToArrange: sql<boolean>`CASE
-            WHEN ${submissions.refundToArrange} = 1 OR (${submissions.status} IN ('confirmed', 'proof_submitted') AND ${submissions.feeKobo} > 0)
-            THEN 1
-            ELSE 0
-          END`,
-          updatedAt: now,
-        })
-        .where(and(eq(submissions.id, s.id), inArray(submissions.status, liveStatuses)));
-      await db
-        .update(attendees)
-        .set({
-          cancelledAt: sql<number>`COALESCE(${attendees.cancelledAt}, ${now})`,
-          name: 'Deleted Account',
-          normalisedName: 'deleted account',
-          phone: null,
-          guardianName: null,
-          guardianPhone: null,
-          anonymisedAt: now,
-          updatedAt: now,
-        })
-        .where(eq(attendees.submissionId, s.id));
+    if (s.resolved.startAt > now && liveStatuses.includes(s.status)) {
+      futureLiveIds.push(s.id);
     } else {
-      await db
-        .update(submissions)
-        .set({
-          userId: null,
-          email: null,
-          phone: null,
-          senderName: sql<string | null>`CASE
-            WHEN ${submissions.refundToArrange} = 1 THEN ${submissions.senderName}
-            ELSE NULL
-          END`,
-          updatedAt: now,
-        })
-        .where(eq(submissions.id, s.id));
-      await db
-        .update(attendees)
-        .set({
-          name: 'Anonymised',
-          normalisedName: 'anonymised',
-          phone: null,
-          guardianName: null,
-          guardianPhone: null,
-          anonymisedAt: now,
-          updatedAt: now,
-        })
-        .where(eq(attendees.submissionId, s.id));
+      otherSubIds.push(s.id);
     }
   }
 
-  await db.delete(assignments).where(eq(assignments.userId, authUser.id));
-  await db.delete(follows).where(eq(follows.userId, authUser.id));
-  await db.delete(pushSubscriptions).where(eq(pushSubscriptions.userId, authUser.id));
-  await db.delete(userTable).where(eq(userTable.id, authUser.id));
+  const stmts: D1PreparedStatement[] = [];
 
+  if (futureLiveIds.length > 0) {
+    const futureJson = JSON.stringify(futureLiveIds);
+    stmts.push(
+      c.env.DB.prepare(
+        `UPDATE attendees
+         SET cancelled_at = COALESCE(cancelled_at, ?),
+             name = 'Deleted Account',
+             normalised_name = 'deleted account',
+             phone = NULL,
+             guardian_name = NULL,
+             guardian_phone = NULL,
+             anonymised_at = ?,
+             updated_at = ?
+         WHERE submission_id IN (SELECT value FROM json_each(?))`,
+      ).bind(now, now, now, futureJson),
+      c.env.DB.prepare(
+        `UPDATE submissions
+         SET status = 'cancelled',
+             user_id = NULL,
+             email = NULL,
+             phone = NULL,
+             sender_name = CASE
+               WHEN refund_to_arrange = 1 OR (status IN ('confirmed', 'proof_submitted') AND fee_kobo > 0)
+               THEN sender_name
+               ELSE NULL
+             END,
+             tx_ref = CASE
+               WHEN refund_to_arrange = 1 OR (status IN ('confirmed', 'proof_submitted') AND fee_kobo > 0)
+               THEN tx_ref
+               ELSE NULL
+             END,
+             refund_to_arrange = CASE
+               WHEN refund_to_arrange = 1 OR (status IN ('confirmed', 'proof_submitted') AND fee_kobo > 0)
+               THEN 1
+               ELSE 0
+             END,
+             updated_at = ?
+         WHERE id IN (SELECT value FROM json_each(?))
+           AND status IN ('pending_payment', 'proof_submitted', 'confirmed')`,
+      ).bind(now, futureJson),
+    );
+  }
+
+  if (otherSubIds.length > 0) {
+    const otherJson = JSON.stringify(otherSubIds);
+    stmts.push(
+      c.env.DB.prepare(
+        `UPDATE attendees
+         SET name = 'Anonymised',
+             normalised_name = 'anonymised',
+             phone = NULL,
+             guardian_name = NULL,
+             guardian_phone = NULL,
+             anonymised_at = ?,
+             updated_at = ?
+         WHERE submission_id IN (SELECT value FROM json_each(?))`,
+      ).bind(now, now, otherJson),
+      c.env.DB.prepare(
+        `UPDATE submissions
+         SET user_id = NULL,
+             email = NULL,
+             phone = NULL,
+             sender_name = CASE
+               WHEN refund_to_arrange = 1 THEN sender_name
+               ELSE NULL
+             END,
+             updated_at = ?
+         WHERE id IN (SELECT value FROM json_each(?))`,
+      ).bind(now, otherJson),
+    );
+  }
+
+  stmts.push(
+    c.env.DB.prepare(`DELETE FROM assignments WHERE user_id = ?`).bind(authUser.id),
+    c.env.DB.prepare(`DELETE FROM follows WHERE user_id = ?`).bind(authUser.id),
+    c.env.DB.prepare(`DELETE FROM push_subscriptions WHERE user_id = ?`).bind(authUser.id),
+    c.env.DB.prepare(`DELETE FROM user WHERE id = ?`).bind(authUser.id),
+  );
+
+  await c.env.DB.batch(stmts);
   return c.json({ ok: true });
 });

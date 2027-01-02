@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type * as v from 'valibot';
 import { normalizeName, normalizeNigerianPhone } from '../../../shared/format';
 import { findOccurrenceByKey } from '../../../shared/recurrence';
@@ -190,16 +190,25 @@ export function normalizeAttendees(
   return { ok: true, attendees: result };
 }
 
-export async function findDuplicateRegistration(
+export async function findDuplicateRegistrations(
   db: AppDb,
   eventId: string,
   occKey: string,
   contactEmail: string | null,
   contactPhone: string | null,
-  att: NormalizedAttendee,
+  attendeesList: ReadonlyArray<NormalizedAttendee>,
 ): Promise<string | null> {
-  const dupRow = await db
-    .select({ id: attendees.id })
+  if (attendeesList.length === 0) return null;
+
+  const uniqueNames = Array.from(new Set(attendeesList.map((a) => a.normalisedName)));
+  const existingRows = await db
+    .select({
+      normalisedName: attendees.normalisedName,
+      subEmail: submissions.email,
+      subPhone: submissions.phone,
+      attPhone: attendees.phone,
+      guardianPhone: attendees.guardianPhone,
+    })
     .from(attendees)
     .innerJoin(submissions, eq(attendees.submissionId, submissions.id))
     .where(
@@ -208,18 +217,34 @@ export async function findDuplicateRegistration(
         eq(submissions.occurrenceKey, occKey),
         sql`${attendees.cancelledAt} IS NULL`,
         sql`${submissions.status} IN ('pending_payment', 'proof_submitted', 'confirmed')`,
-        eq(attendees.normalisedName, att.normalisedName),
-        sql`(
-          (${contactEmail ?? ''} != '' AND ${submissions.email} = ${contactEmail ?? ''})
-          OR (${contactPhone ?? ''} != '' AND (${submissions.phone} = ${contactPhone ?? ''} OR ${attendees.phone} = ${contactPhone ?? ''}))
-          OR (${att.phone ?? ''} != '' AND ${attendees.phone} = ${att.phone ?? ''})
-          OR (${att.guardianPhone ?? ''} != '' AND ${attendees.guardianPhone} = ${att.guardianPhone ?? ''})
-        )`,
+        inArray(attendees.normalisedName, uniqueNames),
       ),
-    )
-    .get();
+    );
 
-  return dupRow ? att.name : null;
+  if (existingRows.length === 0) return null;
+
+  const rowsByName = new Map<string, typeof existingRows>();
+  for (const row of existingRows) {
+    const list = rowsByName.get(row.normalisedName) ?? [];
+    list.push(row);
+    rowsByName.set(row.normalisedName, list);
+  }
+
+  for (const att of attendeesList) {
+    const candidates = rowsByName.get(att.normalisedName);
+    if (!candidates) continue;
+
+    const isDup = candidates.some(
+      (c) =>
+        (Boolean(contactEmail) && c.subEmail === contactEmail) ||
+        (Boolean(contactPhone) && (c.subPhone === contactPhone || c.attPhone === contactPhone)) ||
+        (Boolean(att.phone) && c.attPhone === att.phone) ||
+        (Boolean(att.guardianPhone) && c.guardianPhone === att.guardianPhone),
+    );
+    if (isDup) return att.name;
+  }
+
+  return null;
 }
 
 export async function buildRegistrationResponse(params: {

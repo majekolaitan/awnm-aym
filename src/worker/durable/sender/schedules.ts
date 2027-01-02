@@ -8,11 +8,11 @@ import { events, jobs, submissions } from '../../db/schema';
 import { loadEventsWithFamiliesAndExceptions, mapPublicEvent } from '../../services/events';
 import { createNotification, enqueueJob } from '../../services/notify';
 
-const BATCH_SIZE = 40;
+const BATCH_SIZE = 5;
 const MS_PER_HOUR = 60 * 60 * 1000;
 const MS_PER_DAY = 24 * MS_PER_HOUR;
 
-export async function expireOverdueHolds(db: AppDb, now: number): Promise<void> {
+export async function expireOverdueHolds(db: AppDb, now: number): Promise<boolean> {
   const expired = await db
     .select({
       id: submissions.id,
@@ -31,9 +31,12 @@ export async function expireOverdueHolds(db: AppDb, now: number): Promise<void> 
         sql`${submissions.holdExpiresAt} IS NOT NULL AND ${submissions.holdExpiresAt} <= ${now}`,
       ),
     )
-    .limit(BATCH_SIZE);
+    .limit(BATCH_SIZE + 1);
 
-  for (const sub of expired) {
+  const hasMore = expired.length > BATCH_SIZE;
+  const batch = expired.slice(0, BATCH_SIZE);
+
+  for (const sub of batch) {
     const updated = await db
       .update(submissions)
       .set({ status: 'expired', updatedAt: now })
@@ -63,9 +66,11 @@ export async function expireOverdueHolds(db: AppDb, now: number): Promise<void> 
       });
     }
   }
+
+  return hasMore;
 }
 
-export async function sendHoldExpiryWarnings(db: AppDb, now: number): Promise<void> {
+export async function sendHoldExpiryWarnings(db: AppDb, now: number): Promise<boolean> {
   const warnThreshold = now + 12 * MS_PER_HOUR;
   const due = await db
     .select({
@@ -87,9 +92,12 @@ export async function sendHoldExpiryWarnings(db: AppDb, now: number): Promise<vo
         sql`${submissions.holdExpiresAt} IS NOT NULL AND ${submissions.holdExpiresAt} > ${now} AND ${submissions.holdExpiresAt} <= ${warnThreshold}`,
       ),
     )
-    .limit(BATCH_SIZE);
+    .limit(BATCH_SIZE + 1);
 
-  for (const row of due) {
+  const hasMore = due.length > BATCH_SIZE;
+  const batch = due.slice(0, BATCH_SIZE);
+
+  for (const row of batch) {
     const updated = await db
       .update(submissions)
       .set({ holdRemindedAt: now, updatedAt: now })
@@ -125,6 +133,8 @@ export async function sendHoldExpiryWarnings(db: AppDb, now: number): Promise<vo
       });
     }
   }
+
+  return hasMore;
 }
 
 export async function createDueReminders(

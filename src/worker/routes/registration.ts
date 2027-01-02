@@ -13,7 +13,7 @@ import { verifyTurnstile } from '../services/turnstile';
 import {
   buildRegistrationResponse,
   computeRegistrationRequestHash,
-  findDuplicateRegistration,
+  findDuplicateRegistrations,
   normalizeAttendees,
   resolveTargetSegment,
 } from './registration/helpers';
@@ -247,24 +247,22 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
     );
   }
 
-  // Duplicate check (normalised name + matching phone/email/guardian phone)
-  for (const att of normalizedAttendees) {
-    const dupName = await findDuplicateRegistration(
-      db,
-      evPub.id,
-      occKey,
-      submissionEmail,
-      contactPhone,
-      att,
+  // Duplicate check (single query: normalised name + matching phone/email/guardian phone)
+  const dupName = await findDuplicateRegistrations(
+    db,
+    evPub.id,
+    occKey,
+    submissionEmail,
+    contactPhone,
+    normalizedAttendees,
+  );
+  if (dupName) {
+    return jsonError(
+      c,
+      409,
+      'DUPLICATE_REGISTRATION',
+      `${dupName} is already registered for this event.`,
     );
-    if (dupName) {
-      return jsonError(
-        c,
-        409,
-        'DUPLICATE_REGISTRATION',
-        `${dupName} is already registered for this event.`,
-      );
-    }
   }
 
   // Determine payment status and hold expiry
