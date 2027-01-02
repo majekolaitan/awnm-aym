@@ -64,6 +64,12 @@ export function UsageTab({ usage }: { usage: UsageSummary }) {
       />
       <Banner tone={usage.failedJobsCount > 0 ? 'warn' : 'neutral'} icon="bell">
         Failed jobs: {usage.failedJobsCount}
+        {(usage.exhaustedEmailsCount ?? 0) > 0
+          ? ` · Exhausted emails: ${usage.exhaustedEmailsCount}`
+          : ''}
+        {(usage.staleInFlightEmailsCount ?? 0) > 0
+          ? ` · Stuck in-flight emails: ${usage.staleInFlightEmailsCount}`
+          : ''}
         {usage.lastJobRunAt ? ` · Last run ${formatDateTime(usage.lastJobRunAt)}` : ''}
       </Banner>
     </div>

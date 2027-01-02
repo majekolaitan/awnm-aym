@@ -173,7 +173,7 @@ export function useRegisterForm(code?: string) {
 
     try {
       const payload = {
-        occurrenceKey: event.recurrence ? occParam : 'single',
+        occurrenceKey: event.recurrence ? (selectedOccurrence?.occurrenceKey ?? occParam) : 'single',
         mode,
         email,
         phone,

@@ -1,10 +1,15 @@
-import { and, asc, eq, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, isNull, lte, or, sql } from 'drizzle-orm';
 import { APP_TIMEZONE, REMINDER_OPTIONS } from '../../../shared/constants';
-import { formatDateTime, lagosLocalToUtcMs, toZoneDate } from '../../../shared/format';
+import {
+  formatDateTime,
+  formatLagosDateKey,
+  lagosLocalToUtcMs,
+  toZoneDate,
+} from '../../../shared/format';
 import { expand } from '../../../shared/recurrence';
 import type { PublicEvent } from '../../../shared/types';
 import type { AppDb } from '../../db';
-import { events, jobs, submissions } from '../../db/schema';
+import { events, submissions } from '../../db/schema';
 import { loadEventsWithFamiliesAndExceptions, mapPublicEvent } from '../../services/events';
 import { createNotification, enqueueJob } from '../../services/notify';
 
@@ -139,12 +144,14 @@ export async function sendHoldExpiryWarnings(db: AppDb, now: number): Promise<bo
 
 export async function createDueReminders(
   db: AppDb,
+  rawDb: D1Database,
   storage: DurableObjectStorage,
   now: number,
 ): Promise<boolean> {
   const windowEnd = now + 8 * MS_PER_DAY;
   const pageSize = 50;
-  const savedOffset = (await storage.get<number>('reminderScanOffset')) ?? 0;
+  const todayKey = formatLagosDateKey(now);
+  const lastEventId = (await storage.get<string>('reminderScanAfterId')) ?? '';
 
   const activeEvents = await db
     .select()
@@ -152,25 +159,35 @@ export async function createDueReminders(
     .where(
       and(
         eq(events.status, 'published'),
+        lastEventId ? gt(events.id, lastEventId) : sql`1 = 1`,
         or(
-          sql`${events.recurrenceJson} IS NOT NULL`,
+          and(
+            sql`${events.recurrenceJson} IS NOT NULL`,
+            or(isNull(events.seriesEndDate), gte(events.seriesEndDate, todayKey)),
+          ),
           and(sql`${events.endAt} >= ${now}`, lte(events.startAt, windowEnd)),
         ),
       ),
     )
     .orderBy(asc(events.id))
-    .limit(pageSize)
-    .offset(savedOffset);
+    .limit(pageSize);
 
   if (activeEvents.length === 0) {
-    if (savedOffset > 0) await storage.put('reminderScanOffset', 0);
+    if (lastEventId) await storage.put('reminderScanAfterId', '');
     return false;
   }
 
-  const nextOffset = activeEvents.length === pageSize ? savedOffset + pageSize : 0;
-  await storage.put('reminderScanOffset', nextOffset);
+  const nextCursor =
+    activeEvents.length === pageSize ? (activeEvents[activeEvents.length - 1]?.id ?? '') : '';
+  await storage.put('reminderScanAfterId', nextCursor);
 
   const related = await loadEventsWithFamiliesAndExceptions(db, activeEvents);
+  const pendingJobs: Array<{
+    id: string;
+    dedupeKey: string;
+    payloadJson: string;
+    now: number;
+  }> = [];
 
   for (const row of activeEvents) {
     const rel = related.get(row.id);
@@ -208,38 +225,45 @@ export async function createDueReminders(
         if (triggerAt < publishedBaseline) continue;
         if (triggerAt > now || triggerAt < now - 30 * 60 * 1000) continue;
 
-        const dedupeKey = `rem:${ev.id}:${occ.occurrenceKey}:${slotKey}`;
-        const existing = await db
-          .select({ id: jobs.id })
-          .from(jobs)
-          .where(eq(jobs.dedupeKey, dedupeKey))
-          .get();
-        if (existing) continue;
-
-        await db
-          .insert(jobs)
-          .values({
-            id: `rem_${crypto.randomUUID().slice(0, 12)}`,
-            dedupeKey,
-            type: 'reminder',
-            payloadJson: JSON.stringify({
-              eventId: ev.id,
-              familyId: ev.familyId,
-              occurrenceKey: occ.occurrenceKey,
-              title: occ.title,
-              body: `${formatDateTime(occ.startAt, APP_TIMEZONE, !occ.allDay)}${occ.venue ? ` · ${occ.venue}` : ''}`,
-              link: `/e/${ev.slug}-${ev.code}?d=${occ.date}`,
-            }),
-            runAt: now,
-            position: 0,
-            attempts: 0,
-            createdAt: now,
-            updatedAt: now,
-          })
-          .onConflictDoNothing({ target: jobs.dedupeKey });
+        pendingJobs.push({
+          id: `rem_${crypto.randomUUID().slice(0, 12)}`,
+          dedupeKey: `rem:${ev.id}:${occ.occurrenceKey}:${slotKey}`,
+          payloadJson: JSON.stringify({
+            eventId: ev.id,
+            familyId: ev.familyId,
+            occurrenceKey: occ.occurrenceKey,
+            title: occ.title,
+            body: `${formatDateTime(occ.startAt, APP_TIMEZONE, !occ.allDay)}${occ.venue ? ` · ${occ.venue}` : ''}`,
+            link: `/e/${ev.slug}-${ev.code}?d=${occ.date}`,
+          }),
+          now,
+        });
       }
     }
   }
 
-  return nextOffset > 0;
+  if (pendingJobs.length > 0) {
+    await rawDb
+      .prepare(
+        `INSERT INTO jobs (
+           id, dedupe_key, type, payload_json, run_at, position, attempts, created_at, updated_at
+         )
+         SELECT
+           json_extract(value, '$.id'),
+           json_extract(value, '$.dedupeKey'),
+           'reminder',
+           json_extract(value, '$.payloadJson'),
+           json_extract(value, '$.now'),
+           0,
+           0,
+           json_extract(value, '$.now'),
+           json_extract(value, '$.now')
+         FROM json_each(?)
+         ON CONFLICT (dedupe_key) DO NOTHING`,
+      )
+      .bind(JSON.stringify(pendingJobs))
+      .run();
+  }
+
+  return nextCursor !== '';
 }

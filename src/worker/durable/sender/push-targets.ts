@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { getDefaultFeedUnitIds } from '../../../shared/permissions';
 import type { Unit, UnitLevel } from '../../../shared/types';
 import { chunkArray, type AppDb } from '../../db';
@@ -28,7 +28,9 @@ export interface JobTargetPayload {
   unitId?: string;
   userId?: string;
   occurrenceKey?: string;
+  cutoffOccurrenceKey?: string;
   cancelledAt?: number;
+  missionAdmins?: boolean;
 }
 
 export interface PushPageOptions {
@@ -144,7 +146,13 @@ export async function findTargetPushSubscriptions(
                 eq(submissions.occurrenceKey, payload.occurrenceKey),
                 statusClause,
               )
-            : and(eq(submissions.eventId, payload.eventId), statusClause),
+            : payload.cutoffOccurrenceKey
+              ? and(
+                  eq(submissions.eventId, payload.eventId),
+                  gte(submissions.occurrenceKey, payload.cutoffOccurrenceKey),
+                  statusClause,
+                )
+              : and(eq(submissions.eventId, payload.eventId), statusClause),
         );
 
       for (const r of regRows) {
@@ -266,7 +274,7 @@ export async function findTargetPushSubscriptions(
     };
   }
 
-  if (jobType === 'proof_submitted' && payload.unitId) {
+  if (jobType === 'proof_submitted' && (payload.unitId || payload.missionAdmins)) {
     const rows = await db
       .select({
         id: pushSubscriptions.id,
@@ -277,7 +285,11 @@ export async function findTargetPushSubscriptions(
       })
       .from(assignments)
       .innerJoin(pushSubscriptions, eq(assignments.userId, pushSubscriptions.userId))
-      .where(eq(assignments.unitId, payload.unitId));
+      .where(
+        payload.missionAdmins
+          ? eq(assignments.role, 'mission_admin')
+          : eq(assignments.unitId, payload.unitId!),
+      );
     return paginateById(await filterByPref(db, rows, 'prefPayments'), page);
   }
 

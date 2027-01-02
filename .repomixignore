@@ -5,7 +5,7 @@ public/icons/icon.svg
 public/icons/og-default.svg
 
 *.tsbuildinfo
-migrations/*
+migrations/meta
 
 # Additional generated build output
 build/

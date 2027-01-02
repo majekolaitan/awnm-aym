@@ -1,10 +1,10 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import { MAX_RECEIPT_PDF_BYTES } from '../../../shared/constants';
 import { proofSubmitMetaSchema } from '../../../shared/schemas';
 import { checkRateLimit, jsonError, type AppEnv } from '../../auth/middleware';
-import { events, exceptions, submissions } from '../../db/schema';
+import { assignments, events, exceptions, submissions, units } from '../../db/schema';
 import { resolveOccurrenceSnapshot } from '../../services/events';
 import { deleteStoredFile, storeReceipt } from '../../services/files';
 import { createNotification, enqueueJob, wakeSender } from '../../services/notify';
@@ -239,9 +239,24 @@ ticketActionRoutes.post('/tickets/:token/proof', async (c) => {
     await deleteStoredFile(c.env.FILES, db, previousReceiptKey);
   }
 
+  const unitRow = await db
+    .select({ level: units.level })
+    .from(units)
+    .where(eq(units.id, ev.unitId))
+    .get();
+  const leaderCountRow = await db
+    .select({ count: sql<number>`count(*)` })
+    .from(assignments)
+    .where(eq(assignments.unitId, ev.unitId))
+    .get();
+  const isHigherUnit = Boolean(
+    unitRow && (unitRow.level === 'gc' || unitRow.level === 'division' || unitRow.level === 'union'),
+  );
+  const notifyMissionAdmins = isHigherUnit || Number(leaderCountRow?.count ?? 0) === 0;
+
   await createNotification(db, {
-    audienceType: 'unit_leaders',
-    audienceId: ev.unitId,
+    audienceType: notifyMissionAdmins ? 'mission_admins' : 'unit_leaders',
+    audienceId: notifyMissionAdmins ? 'all' : ev.unitId,
     type: 'proof_submitted',
     title: 'Payment proof submitted',
     body: `${meta.output.senderName} uploaded proof for ${ev.title} (${sub.paymentRef}).`,
@@ -253,6 +268,7 @@ ticketActionRoutes.post('/tickets/:token/proof', async (c) => {
     type: 'proof_submitted',
     payload: {
       unitId: ev.unitId,
+      ...(notifyMissionAdmins ? { missionAdmins: true } : {}),
       eventId: ev.id,
       title: 'Payment proof submitted',
       body: `${ev.title} · ${sub.paymentRef}`,

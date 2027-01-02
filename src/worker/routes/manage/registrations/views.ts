@@ -3,10 +3,8 @@ import { Hono } from 'hono';
 import { buildCsv, formatNaira, formatPhoneForCsv, slugify } from '../../../../shared/format';
 import { canManageUnitEvents, canManageUnitRegistrations } from '../../../../shared/permissions';
 import { jsonError, type AppEnv } from '../../../auth/middleware';
-import { attendees, exceptions, submissions } from '../../../db/schema';
+import { attendees, submissions } from '../../../db/schema';
 import { writeAudit } from '../../../services/audit';
-import { resolveOccurrenceSnapshot } from '../../../services/events';
-import { signToken, tokenExpirySeconds } from '../../../services/tokens';
 import { hasActiveLeader, loadEventWithUnit } from '../shared';
 
 export const registrationViewRoutes = new Hono<AppEnv>();
@@ -58,19 +56,16 @@ registrationViewRoutes.get('/events/:id/registrations', async (c) => {
     }
   }
 
-  const excRows =
-    subRows.length > 0
-      ? await db.select().from(exceptions).where(eq(exceptions.eventId, eventId))
-      : [];
-  const excMap = new Map(excRows.map((e) => [e.occurrenceKey, e]));
-
   const now = Date.now();
 
   const visibleSubs = subRows
     .map((s) => ({
       s,
       eff:
-        s.status === 'pending_payment' && s.holdExpiresAt && s.holdExpiresAt <= now
+        ev.status !== 'hidden' &&
+        s.status === 'pending_payment' &&
+        s.holdExpiresAt &&
+        s.holdExpiresAt <= now
           ? 'expired'
           : s.status,
     }))
@@ -80,56 +75,46 @@ registrationViewRoutes.get('/events/:id/registrations', async (c) => {
       return true;
     });
 
-  const items = await Promise.all(
-    visibleSubs.map(async ({ s, eff }) => {
-      const atts = attMap.get(s.id) ?? [];
-      const resolved = resolveOccurrenceSnapshot(ev, excMap.get(s.occurrenceKey), s.occurrenceKey);
-      const exp = tokenExpirySeconds(resolved.endAt);
-      return {
-        id: s.id,
-        eventId: s.eventId,
-        occurrenceKey: s.occurrenceKey,
-        paymentRef: s.paymentRef,
-        isGroup: s.isGroup,
-        email: s.email,
-        phone: s.phone,
-        churchLabel: s.churchLabel,
-        status: eff,
-        feeKobo: s.feeKobo,
-        totalDueKobo: s.totalDueKobo,
-        holdExpiresAt: s.holdExpiresAt,
-        senderName: s.senderName,
-        txRef: s.txRef,
-        hasReceipt: Boolean(s.receiptKey),
-        receiptContentType: s.receiptContentType,
-        reasonOrNote: s.reasonOrNote,
-        refundToArrange: s.refundToArrange,
-        txRefDuplicateWarning: s.txRef
-          ? (txCounts.get(s.txRef.trim().toLowerCase()) ?? 0) > 1
-          : false,
-        attendees: await Promise.all(
-          atts.map(async (a) => ({
-            id: a.id,
-            number: a.number,
-            name: a.name,
-            gender: a.gender,
-            ageGroup: a.ageGroup,
-            under18: a.under18,
-            phone: a.phone,
-            guardianName: a.guardianName,
-            guardianPhone: a.guardianPhone,
-            cancelledAt: a.cancelledAt,
-            viewToken: await signToken(
-              { p: 'view', sid: s.id, aid: a.id, exp },
-              c.env.TOKEN_SECRET,
-            ),
-          })),
-        ),
-        createdAt: s.createdAt,
-        updatedAt: s.updatedAt,
-      };
-    }),
-  );
+  const items = visibleSubs.map(({ s, eff }) => {
+    const atts = attMap.get(s.id) ?? [];
+    return {
+      id: s.id,
+      eventId: s.eventId,
+      occurrenceKey: s.occurrenceKey,
+      paymentRef: s.paymentRef,
+      isGroup: s.isGroup,
+      email: s.email,
+      phone: s.phone,
+      churchLabel: s.churchLabel,
+      status: eff,
+      feeKobo: s.feeKobo,
+      totalDueKobo: s.totalDueKobo,
+      holdExpiresAt: s.holdExpiresAt,
+      senderName: s.senderName,
+      txRef: s.txRef,
+      hasReceipt: Boolean(s.receiptKey),
+      receiptContentType: s.receiptContentType,
+      reasonOrNote: s.reasonOrNote,
+      refundToArrange: s.refundToArrange,
+      txRefDuplicateWarning: s.txRef
+        ? (txCounts.get(s.txRef.trim().toLowerCase()) ?? 0) > 1
+        : false,
+      attendees: atts.map((a) => ({
+        id: a.id,
+        number: a.number,
+        name: a.name,
+        gender: a.gender,
+        ageGroup: a.ageGroup,
+        under18: a.under18,
+        phone: a.phone,
+        guardianName: a.guardianName,
+        guardianPhone: a.guardianPhone,
+        cancelledAt: a.cancelledAt,
+      })),
+      createdAt: s.createdAt,
+      updatedAt: s.updatedAt,
+    };
+  });
 
   return c.json({
     eventTitle: ev.title,

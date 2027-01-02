@@ -114,8 +114,9 @@ export async function unsubscribeFromPush(): Promise<void> {
 
     if (sub.endpoint) {
       try {
+        const deviceId = getOrCreateDeviceId();
         await fetch(
-          `/api/push-subscriptions?endpoint=${encodeURIComponent(sub.endpoint)}`,
+          `/api/push-subscriptions?endpoint=${encodeURIComponent(sub.endpoint)}&deviceId=${encodeURIComponent(deviceId)}`,
           { method: 'DELETE', credentials: 'same-origin' },
         );
       } catch {

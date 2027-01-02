@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { useCallback } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
 import { CALENDAR_EXPORT_NOTICE } from '@shared/constants';
 import {
@@ -126,11 +125,13 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
     return list.find((o) => o.endAt >= now) ?? list[0] ?? null;
   }, [event, liveEvent, cachedPick.occurrence, requestedDate]);
 
-  const loadEvent = useCallback(async (code: string, requestedDate?: string) => {
+  useEffect(() => {
+    if (!code) return;
     let cancelled = false;
     setLiveEvent(null);
     setAvailability(null);
     setLoadError(null);
+
     void (async () => {
       try {
         const params = new URLSearchParams();
@@ -146,17 +147,16 @@ export function EventScreen({ slugCode }: { slugCode?: string }) {
           setLoadError(null);
         }
       } catch (err) {
-        if (!cancelled && cachedSegments.length === 0) {
+        if (!cancelled && !cachedSegments.length) {
           setLoadError(err instanceof Error ? err.message : 'Event not found.');
         }
       }
     })();
-  }, [code, requestedDate, reloadTick]);
 
-  useEffect(() => {
-    if (!code) return;
-    void loadEvent(code, requestedDate);
-  }, [code, requestedDate, loadEvent]);
+    return () => {
+      cancelled = true;
+    };
+  }, [code, requestedDate, reloadTick]);
 
   const category = categories.find((c) => c.id === event?.categoryId);
   const unit = units.find((u) => u.id === event?.unitId);

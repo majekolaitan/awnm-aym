@@ -4,6 +4,7 @@ import * as v from 'valibot';
 import { MAX_EVENT_DURATION_DAYS, MAX_SERIES_COUNT } from '../../../../shared/constants';
 import {
   formatLagosDateKey,
+  formatLagosOccurrenceKey,
   isValidHttpUrl,
   lagosLocalToUtcMs,
   parseDateKey,
@@ -34,7 +35,9 @@ import {
   buildEventUpdateStatement,
   buildKeyRemapStatements,
   buildMovedOccurrence,
+  computeEffectiveSeriesEndDate,
   expandOriginalDateToKeyMap,
+  hasLocationOrScheduleChanged,
   planWholeSeriesScheduleMigration,
   validateEventDomain,
   validateFlyerKey,
@@ -410,22 +413,27 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
   if (!fam) return jsonError(c, 404, 'NOT_FOUND', 'Event family not found.');
   
   const nextRecurrenceJson = JSON.stringify(input.recurrence);
-  const scheduleChanged =
-    existing.startAt !== input.startAt ||
-    existing.endAt !== input.endAt ||
-    existing.allDay !== input.allDay ||
-    existing.recurrenceJson !== nextRecurrenceJson;
-  const dateOrVenueChanged =
-    scheduleChanged ||
-    existing.onlineOnly !== input.onlineOnly ||
-    existing.venue !== (input.onlineOnly ? '' : input.venue);
+  const { scheduleChanged, dateOrVenueChanged } = hasLocationOrScheduleChanged(
+    existing,
+    input,
+    nextRecurrenceJson,
+  );
+  const cutoffOccurrenceKey = formatLagosOccurrenceKey(now);
   const rawDb = c.env.DB;
 
   // On the first occurrence, "This and following" edits the whole series (Spec §6)
   const firstDateKey = formatLagosDateKey(existing.startAt);
   if (splitDate <= firstDateKey) {
+    const nextSeriesEndDate = computeEffectiveSeriesEndDate(
+      input.recurrence,
+      input.startAt,
+      input.endAt,
+      input.allDay,
+      existing.seriesEndDate,
+    );
     let subKeyMap: Record<string, string> = {};
     let excKeyMap: Record<string, string> = {};
+    let liveGuard: { minDateKey: string; validDateMapJson: string } | undefined;
     if (scheduleChanged) {
       const plan = await planWholeSeriesScheduleMigration(db, {
         existing,
@@ -441,6 +449,9 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
       }
       subKeyMap = plan.subKeyMap;
       excKeyMap = plan.excKeyMap;
+      if (plan.validDateMapJson !== '{}') {
+        liveGuard = { minDateKey: plan.minDateKey, validDateMapJson: plan.validDateMapJson };
+      }
     }
 
     const nextVersion = existing.version + 1;
@@ -455,6 +466,8 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
         timezone: 'Africa/Lagos',
         status: 'published',
         notifiedAt: existing.notifiedAt,
+        seriesEndDate: nextSeriesEndDate,
+        liveGuard,
         now,
       }),
       ...buildKeyRemapStatements(rawDb, {
@@ -522,6 +535,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
         origin: c.get('origin'),
         now,
         scheduleNote: describeRule(input.recurrence, input.startAt),
+        cutoffOccurrenceKey,
       });
     }
 
@@ -636,6 +650,13 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
 
   const endOldDate = dayBeforeDateKey(splitDate);
   const dateMapJson = buildSplitDateMapJson(newDates, splitDate);
+  const newSeriesEndDate = computeEffectiveSeriesEndDate(
+    effectiveRecurrence,
+    input.startAt,
+    input.endAt,
+    input.allDay,
+    existing.seriesEndDate,
+  );
   const nextVersion = existing.version + 1;
 
   // Execute series truncation, new segment insert, submission/exception remapping,
@@ -645,9 +666,17 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
       .prepare(
         `UPDATE events
          SET series_end_date = ?, version = version + 1, updated_at = ?
-         WHERE id = ? AND version = ? AND status = 'published'`,
+         WHERE id = ? AND version = ? AND status = 'published'
+           AND NOT EXISTS (
+             SELECT 1 FROM submissions s
+             WHERE s.event_id = events.id
+               AND s.status IN ('pending_payment', 'proof_submitted', 'confirmed')
+               AND substr(s.occurrence_key, 1, 10) >= ?
+               AND substr(s.occurrence_key, 1, 10) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+               AND json_extract(?, '$."' || substr(s.occurrence_key, 1, 10) || '"') IS NULL
+           )`,
       )
-      .bind(endOldDate, now, id, existing.version),
+      .bind(endOldDate, now, id, existing.version, splitDate, dateMapJson),
     rawDb
       .prepare(
         `INSERT INTO events (
@@ -700,7 +729,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
         contactPhone,
         input.flyerKey,
         effectiveRecurrenceJson,
-        existing.seriesEndDate,
+        newSeriesEndDate,
         id,
         JSON.stringify(input.reminders),
         existing.notifiedAt,
@@ -804,6 +833,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
         origin: c.get('origin'),
         now,
         scheduleNote: describeRule(effectiveRecurrence, input.startAt),
+        cutoffOccurrenceKey,
         requireEventExists: true,
       }),
     );

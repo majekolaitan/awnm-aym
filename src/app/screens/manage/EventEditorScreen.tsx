@@ -70,7 +70,14 @@ export default function EventEditorScreen({ id }: { id?: string }) {
               </Banner>
             )}
 
-            {!ed.isNew && ed.status === 'published' && ed.originalIsSeries && (
+            {ed.isReadOnlyAdminView && (
+              <Banner tone="info" icon="shield">
+                Mission admin view: you can hide or restore this event, but only this unit&apos;s
+                leaders can edit or cancel it.
+              </Banner>
+            )}
+
+            {!ed.isNew && !ed.isReadOnly && ed.status === 'published' && ed.originalIsSeries && (
               <SeriesScopeSection
                 seriesScope={ed.seriesScope}
                 targetOccKey={ed.targetOccKey}
@@ -99,7 +106,7 @@ export default function EventEditorScreen({ id }: { id?: string }) {
               />
             )}
 
-            <fieldset disabled={ed.isPastPublished} class={styles.readOnlyFieldset}>
+            <fieldset disabled={ed.isReadOnly} class={styles.readOnlyFieldset}>
               <section class={styles.sectionCard}>
                 <h2>Basics</h2>
               <Field id="ev-unit" label="Publishing as" required>
@@ -129,7 +136,6 @@ export default function EventEditorScreen({ id }: { id?: string }) {
                 />
               </Field>
             </section>
-            </fieldset>
 
             {!isSingleOccEdit && (
               <Field id="ev-cat" label="Category" required>
@@ -248,48 +254,47 @@ export default function EventEditorScreen({ id }: { id?: string }) {
               />
             </section>
 
-            <section class={styles.sectionCard}>
-              <h2>Reminders & Registration</h2>
-              {!isSingleOccEdit && (
-                <>
-                  <section class="stack-2">
-                    <h2>Reminders</h2>
-                    {REMINDER_OPTIONS.map((opt) => (
-                      <Checkbox
-                        key={opt.value}
-                        id={`rem-${opt.value}`}
-                        checked={form.reminders.includes(opt.value)}
-                        onChange={(checked) =>
-                          updateForm({
-                            reminders: checked
-                              ? Array.from(new Set([...form.reminders, opt.value]))
-                              : form.reminders.filter((x) => x !== opt.value),
-                          })
-                        }
-                        label={opt.label}
-                      />
-                    ))}
-                    {ed.isNew && (
-                      <Checkbox
-                        id="ev-notify"
-                        checked={form.notifyMembers}
-                        onChange={(notifyMembers) => updateForm({ notifyMembers })}
-                        label="Notify members when first published"
-                      />
-                    )}
-                  </section>
+            {!isSingleOccEdit && (
+              <section class={styles.sectionCard}>
+                <h2>Reminders &amp; Registration</h2>
+                <section class="stack-2">
+                  <h3>Reminders</h3>
+                  {REMINDER_OPTIONS.map((opt) => (
+                    <Checkbox
+                      key={opt.value}
+                      id={`rem-${opt.value}`}
+                      checked={form.reminders.includes(opt.value)}
+                      onChange={(checked) =>
+                        updateForm({
+                          reminders: checked
+                            ? Array.from(new Set([...form.reminders, opt.value]))
+                            : form.reminders.filter((x) => x !== opt.value),
+                        })
+                      }
+                      label={opt.label}
+                    />
+                  ))}
+                  {ed.isNew && (
+                    <Checkbox
+                      id="ev-notify"
+                      checked={form.notifyMembers}
+                      onChange={(notifyMembers) => updateForm({ notifyMembers })}
+                      label="Notify members when first published"
+                    />
+                  )}
+                </section>
 
-                  <RegistrationSection
-                    form={form}
-                    updateForm={updateForm}
-                    fieldErrors={ed.fieldErrors}
-                  />
-                </>
-              )}
-            </section>
+                <RegistrationSection
+                  form={form}
+                  updateForm={updateForm}
+                  fieldErrors={ed.fieldErrors}
+                />
+              </section>
+            )}
+            </fieldset>
 
             <div class="stack-2">
-              {!ed.isPastPublished && (
+              {!ed.isReadOnly && (
                 <Button
                   variant="primary"
                   fullWidth
@@ -300,7 +305,7 @@ export default function EventEditorScreen({ id }: { id?: string }) {
                   {primaryLabel}
                 </Button>
               )}
-              {(ed.isNew || ed.status === 'draft') && (
+              {!ed.isReadOnly && (ed.isNew || ed.status === 'draft') && (
                 <Button
                   variant="secondary"
                   fullWidth
@@ -312,7 +317,7 @@ export default function EventEditorScreen({ id }: { id?: string }) {
                   Save draft
                 </Button>
               )}
-              {!ed.isNew && ed.status === 'draft' && (
+              {!ed.isReadOnly && !ed.isNew && ed.status === 'draft' && (
                 <Button
                   variant="danger"
                   fullWidth
@@ -321,7 +326,7 @@ export default function EventEditorScreen({ id }: { id?: string }) {
                   Delete draft
                 </Button>
               )}
-              {!ed.isNew && ed.status === 'published' && (
+              {!ed.isReadOnly && !ed.isNew && ed.status === 'published' && (
                 <Button
                   variant="danger"
                   fullWidth

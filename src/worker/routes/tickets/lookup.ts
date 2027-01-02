@@ -54,7 +54,10 @@ async function loadTicketPayload(
 
   const now = Date.now();
   const effectiveStatus =
-    sub.status === 'pending_payment' && sub.holdExpiresAt && sub.holdExpiresAt <= now
+    ev.status !== 'hidden' &&
+    sub.status === 'pending_payment' &&
+    sub.holdExpiresAt &&
+    sub.holdExpiresAt <= now
       ? 'expired'
       : sub.status;
 
@@ -98,7 +101,12 @@ async function loadTicketPayload(
     senderName: includeManageFields ? sub.senderName : null,
     txRef: includeManageFields ? sub.txRef : null,
     hasReceipt: includeManageFields ? Boolean(sub.receiptKey) : false,
-    rejectReason: includeManageFields && sub.status === 'pending_payment' ? sub.reasonOrNote : null,
+    rejectReason:
+      includeManageFields &&
+      sub.status === 'pending_payment' &&
+      sub.previousStatus === 'proof_submitted'
+        ? sub.reasonOrNote
+        : null,
     bank:
       includeManageFields && ev.bankName && ev.bankAccountName && ev.bankAccountNumber
         ? {

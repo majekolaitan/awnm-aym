@@ -1,7 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
-import { DEFAULT_HOLD_HOURS } from '../../../../shared/constants';
 import { formatLagosOccurrenceKey, slugify } from '../../../../shared/format';
 import {
   canManageUnitEvents,
@@ -11,7 +10,7 @@ import {
 import { describeRule } from '../../../../shared/recurrence';
 import { eventWriteSchema } from '../../../../shared/schemas';
 import { jsonError, type AppEnv } from '../../../auth/middleware';
-import { events, eventFamilies } from '../../../db/schema';
+import { categories, events, eventFamilies } from '../../../db/schema';
 import { randomId } from '../../../services/crypto';
 import {
   loadEventsWithFamiliesAndExceptions,
@@ -37,6 +36,8 @@ import {
   auditClashOverride,
   buildEventUpdateStatement,
   buildKeyRemapStatements,
+  computeEffectiveSeriesEndDate,
+  hasLocationOrScheduleChanged,
   insertEventFamilyWithRetry,
   planWholeSeriesScheduleMigration,
   validateEventDomain,
@@ -91,6 +92,17 @@ eventCrudRoutes.post('/events', async (c) => {
     return jsonError(c, 403, 'FORBIDDEN', 'You can only publish for units you lead.');
   }
 
+  const category = await db
+    .select({ id: categories.id, active: categories.active })
+    .from(categories)
+    .where(eq(categories.id, input.categoryId))
+    .get();
+  if (!category || !category.active) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Select an active category.', {
+      categoryId: 'Select an active category.',
+    });
+  }
+
   const domain = validateEventDomain(input);
   if (!domain.ok) {
     return jsonError(c, 400, 'VALIDATION_ERROR', domain.message, domain.fields);
@@ -106,10 +118,7 @@ eventCrudRoutes.post('/events', async (c) => {
   const familyId = randomId('fam');
   const eventId = randomId('ev');
   const slug = slugify(input.title);
-  const holdHours =
-    feeKobo > 0
-      ? input.registration.holdHours ?? (input.registration.capacity ? DEFAULT_HOLD_HOURS : null)
-      : null;
+  const holdHours = feeKobo > 0 ? input.registration.holdHours : null;
 
   const code = await insertEventFamilyWithRetry(db, familyId, slug, now);
   if (!code) {
@@ -122,7 +131,12 @@ eventCrudRoutes.post('/events', async (c) => {
     unitId: input.unitId,
     ...eventContentFields(input, contactPhone, feeKobo),
     timezone: input.timezone,
-    seriesEndDate: null,
+    seriesEndDate: computeEffectiveSeriesEndDate(
+      input.recurrence,
+      input.startAt,
+      input.endAt,
+      input.allDay,
+    ),
     prevEventId: null,
     status: input.status,
     notifyMembers: input.notifyMembers,
@@ -241,6 +255,17 @@ eventCrudRoutes.put('/events/:id', async (c) => {
     }
   }
 
+  const category = await db
+    .select({ id: categories.id, active: categories.active })
+    .from(categories)
+    .where(eq(categories.id, input.categoryId))
+    .get();
+  if (!category || (!category.active && input.categoryId !== existing.categoryId)) {
+    return jsonError(c, 400, 'VALIDATION_ERROR', 'Select an active category.', {
+      categoryId: 'Select an active category.',
+    });
+  }
+
   const domain = validateEventDomain(input);
   if (!domain.ok) {
     return jsonError(c, 400, 'VALIDATION_ERROR', domain.message, domain.fields);
@@ -261,24 +286,24 @@ eventCrudRoutes.put('/events/:id', async (c) => {
   const now = Date.now();
 
   const nextRecurrenceJson = input.recurrence ? JSON.stringify(input.recurrence) : null;
-  const scheduleChanged =
-    existing.startAt !== input.startAt ||
-    existing.endAt !== input.endAt ||
-    existing.allDay !== input.allDay ||
-    existing.recurrenceJson !== nextRecurrenceJson;
-  const dateOrVenueChanged =
-    scheduleChanged ||
-    existing.onlineOnly !== input.onlineOnly ||
-    existing.venue !== (input.onlineOnly ? '' : input.venue) ||
-    existing.street !== (input.onlineOnly ? '' : input.street) ||
-    existing.town !== (input.onlineOnly ? '' : input.town) ||
-    existing.state !== input.state ||
-    existing.onlineLink !== input.onlineLink;
+  const { scheduleChanged, dateOrVenueChanged } = hasLocationOrScheduleChanged(
+    existing,
+    input,
+    nextRecurrenceJson,
+  );
   const firstPublish = existing.status === 'draft' && input.status === 'published';
+  const nextSeriesEndDate = computeEffectiveSeriesEndDate(
+    input.recurrence,
+    input.startAt,
+    input.endAt,
+    input.allDay,
+    existing.seriesEndDate,
+  );
 
   // Verify and plan occurrenceKey migration for whole-series schedule edits
   let subKeyMap: Record<string, string> = {};
   let excKeyMap: Record<string, string> = {};
+  let liveGuard: { minDateKey: string; validDateMapJson: string } | undefined;
   if (
     fam &&
     existing.status !== 'draft' &&
@@ -300,6 +325,12 @@ eventCrudRoutes.put('/events/:id', async (c) => {
     }
     subKeyMap = plan.subKeyMap;
     excKeyMap = plan.excKeyMap;
+    if (plan.validDateMapJson !== '{}') {
+      liveGuard = {
+        minDateKey: plan.minDateKey,
+        validDateMapJson: plan.validDateMapJson,
+      };
+    }
   }
 
   const nextVersion = existing.version + 1;
@@ -314,6 +345,8 @@ eventCrudRoutes.put('/events/:id', async (c) => {
       timezone: input.timezone,
       status: existing.status === 'hidden' ? 'hidden' : input.status,
       notifiedAt: existing.notifiedAt ?? (firstPublish && input.notifyMembers ? now : null),
+      seriesEndDate: nextSeriesEndDate,
+      liveGuard,
       now,
     }),
     ...buildKeyRemapStatements(rawDb, {
@@ -391,6 +424,8 @@ eventCrudRoutes.put('/events/:id', async (c) => {
       origin: c.get('origin'),
       now,
       scheduleNote: input.recurrence ? describeRule(input.recurrence, input.startAt) : undefined,
+      cutoffOccurrenceKey:
+        existing.recurrenceJson !== null ? formatLagosOccurrenceKey(now) : undefined,
     });
   }
 

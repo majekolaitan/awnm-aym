@@ -55,7 +55,7 @@ categoryAdminRoutes.put('/categories/:id', async (c) => {
   if (!parsed.success) {
     return jsonError(c, 400, 'VALIDATION_ERROR', parsed.issues[0]?.message || 'Check category.');
   }
-  await db
+  const updated = await db
     .update(categories)
     .set({
       name: parsed.output.name,
@@ -63,7 +63,12 @@ categoryAdminRoutes.put('/categories/:id', async (c) => {
       active: parsed.output.active,
       updatedAt: Date.now(),
     })
-    .where(eq(categories.id, id));
+    .where(eq(categories.id, id))
+    .returning({ id: categories.id })
+    .get();
+  if (!updated) {
+    return jsonError(c, 404, 'NOT_FOUND', 'Category not found.');
+  }
   await writeAudit(db, {
     actorUserId: user.id,
     actorLabel: user.email,

@@ -274,9 +274,13 @@ export function expand(
   } else if (rule.freq === 'weekly') {
     const interval = Math.max(1, Math.min(4, rule.interval));
     const stepMs = interval * 7 * MS_PER_DAY;
-    const weekdays = (rule.weekdays && rule.weekdays.length > 0 ? [...rule.weekdays] : [startLocal.getDay()])
-      .filter((w) => w >= 0 && w <= 6)
-      .sort((a, b) => a - b);
+    const weekdays = Array.from(
+      new Set(
+        (rule.weekdays && rule.weekdays.length > 0 ? rule.weekdays : [startLocal.getDay()]).filter(
+          (w) => w >= 0 && w <= 6,
+        ),
+      ),
+    ).sort((a, b) => a - b);
 
     let weekSunday = startWeekSunday;
     if (!hasCountLimit && searchStartUtcDate > startWeekSunday) {

@@ -17,6 +17,30 @@ import { refreshCatalogue } from '../../services/notify';
 
 export const unitAdminRoutes = new Hono<AppEnv>();
 
+function parseCsvRow(line: string): string[] {
+  const cells: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      cells.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
 function toUnitList(rows: ReadonlyArray<typeof units.$inferSelect>): Unit[] {
   return rows.map((u) => ({
     id: u.id,
@@ -295,19 +319,28 @@ unitAdminRoutes.post('/units/import-csv', async (c) => {
     return row;
   };
 
+  let skippedInactive = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     if (i === 0 && /^zone\s*,\s*district\s*,\s*church$/i.test(line)) continue;
-    const parts = line.split(',').map((p) => p.trim().replace(/^"|"$/g, ''));
+    const parts = parseCsvRow(line);
     const zoneName = parts[0] || '';
     const districtName = parts[1] || '';
     const churchName = parts[2] || '';
     if (!zoneName) continue;
 
     const zone = ensureUnit('zone', zoneName, mission.id, 'zn');
+    if (!zone.active) {
+      skippedInactive++;
+      continue;
+    }
     if (!districtName) continue;
 
     const district = ensureUnit('district', districtName, zone.id, 'ds');
+    if (!district.active) {
+      skippedInactive++;
+      continue;
+    }
     if (!churchName) continue;
 
     ensureUnit('church', churchName, district.id, 'ch');
@@ -353,5 +386,5 @@ unitAdminRoutes.post('/units/import-csv', async (c) => {
   await rawDb.batch(batchStmts);
 
   c.executionCtx.waitUntil(refreshCatalogue(c.env.CATALOGUE));
-  return c.json({ ok: true, created });
+  return c.json({ ok: true, created, ...(skippedInactive > 0 ? { skippedInactive } : {}) });
 });

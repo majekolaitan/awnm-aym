@@ -112,7 +112,10 @@ activityRoutes.get('/me/tickets', requireAuth, async (c) => {
       );
       const exp = tokenExpirySeconds(resolved.endAt);
       const effStatus =
-        r.status === 'pending_payment' && r.holdExpiresAt && r.holdExpiresAt <= now
+        r.eventStatus !== 'hidden' &&
+        r.status === 'pending_payment' &&
+        r.holdExpiresAt &&
+        r.holdExpiresAt <= now
           ? 'expired'
           : (r.status as TicketSummary['status']);
       return {
@@ -186,7 +189,7 @@ activityRoutes.get('/me/alerts', requireAuth, async (c) => {
     ),
     and(
       eq(notifications.audienceType, 'event_date'),
-      sql`${notifications.audienceId} IN (SELECT s.event_id || ':' || s.occurrence_key FROM submissions s WHERE s.user_id = ${authUser.id})`,
+      sql`${notifications.audienceId} IN (SELECT s.event_id || ':' || s.occurrence_key FROM submissions s WHERE s.user_id = ${authUser.id} AND s.status IN ('pending_payment', 'proof_submitted', 'confirmed'))`,
     ),
     and(
       eq(notifications.audienceType, 'event_date'),

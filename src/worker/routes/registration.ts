@@ -138,14 +138,9 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
     attendees: input.attendees,
   });
 
-  // Idempotency replay check before rate limits, Turnstile, or capacity checks.
-  // Bound to event, occurrence, caller identity, and canonical request hash.
-  const existingSub = await db
-    .select()
-    .from(submissions)
-    .where(eq(submissions.idempotencyKey, idempotencyKey))
-    .get();
-  if (existingSub) {
+  const replayOrConflict = async (
+    existingSub: typeof submissions.$inferSelect,
+  ): Promise<Response> => {
     const sameEvent = existingSub.eventId === evRow.id && existingSub.occurrenceKey === occKey;
     const sameCaller = existingSub.userId === (user?.id ?? null);
     const sameRequest =
@@ -178,6 +173,17 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
         tokenSecret: c.env.TOKEN_SECRET,
       }),
     );
+  };
+
+  // Idempotency replay check before rate limits, Turnstile, or capacity checks.
+  // Bound to event, occurrence, caller identity, and canonical request hash.
+  const existingSub = await db
+    .select()
+    .from(submissions)
+    .where(eq(submissions.idempotencyKey, idempotencyKey))
+    .get();
+  if (existingSub) {
+    return replayOrConflict(existingSub);
   }
 
   // Rate limit signed-in users; Turnstile + IP rate limit for guests
@@ -257,6 +263,7 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
     submissionEmail,
     contactPhone,
     normalizedAttendees,
+    now,
   );
   if (dupName) {
     return jsonError(
@@ -305,6 +312,17 @@ registrationRoutes.post('/events/:code/registrations', async (c) => {
     now,
   });
   if (!insertResult.ok) {
+    if (insertResult.reason === 'idempotency_conflict') {
+      const winner = await db
+        .select()
+        .from(submissions)
+        .where(eq(submissions.idempotencyKey, idempotencyKey))
+        .get();
+      if (winner) {
+        return replayOrConflict(winner);
+      }
+      return jsonError(c, 409, 'CONFLICT', 'Registration request collided. Please retry.');
+    }
     if (insertResult.reason === 'full') {
       return jsonError(c, 409, 'EVENT_FULL', 'This event is full. No registration was made.');
     }

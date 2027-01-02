@@ -1,4 +1,6 @@
 import { Hono } from 'hono';
+import * as v from 'valibot';
+import { emailSchema } from '../shared/schemas';
 import { createAuth } from './auth';
 import {
   attachContext,
@@ -60,10 +62,16 @@ app.post('/api/auth/email-otp/send-verification-otp', async (c) => {
   } catch {
     return jsonError(c, 400, 'VALIDATION_ERROR', 'Invalid request.');
   }
-  const email = (body.email ?? '').trim().toLowerCase();
-  if (!email) {
-    return jsonError(c, 400, 'VALIDATION_ERROR', 'Enter your email address.');
+  const emailParsed = v.safeParse(emailSchema, body.email ?? '');
+  if (!emailParsed.success) {
+    return jsonError(
+      c,
+      400,
+      'VALIDATION_ERROR',
+      emailParsed.issues[0]?.message || 'Enter a valid email address.',
+    );
   }
+  const email = emailParsed.output;
   if (body.type !== 'sign-in') {
     return jsonError(c, 400, 'VALIDATION_ERROR', 'Unsupported code type.');
   }

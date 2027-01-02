@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import { followSchema, pushSubSchema } from '../../../shared/schemas';
@@ -163,9 +163,29 @@ subscriptionRoutes.post('/push-subscriptions', async (c) => {
   }
 
   const now = Date.now();
-  await db
-    .insert(pushSubscriptions)
-    .values({
+  const existing = await db
+    .select({ id: pushSubscriptions.id, userId: pushSubscriptions.userId })
+    .from(pushSubscriptions)
+    .where(eq(pushSubscriptions.endpoint, parsed.output.endpoint))
+    .get();
+
+  if (existing && !user && existing.userId !== null) {
+    return jsonError(c, 403, 'FORBIDDEN', 'Sign in to update this push subscription.');
+  }
+
+  if (existing) {
+    await db
+      .update(pushSubscriptions)
+      .set({
+        p256dh: parsed.output.keys.p256dh,
+        auth: parsed.output.keys.auth,
+        userId: user?.id ?? null,
+        deviceId: parsed.output.deviceId ?? null,
+        updatedAt: now,
+      })
+      .where(eq(pushSubscriptions.id, existing.id));
+  } else {
+    await db.insert(pushSubscriptions).values({
       id: randomId('ps'),
       endpoint: parsed.output.endpoint,
       p256dh: parsed.output.keys.p256dh,
@@ -174,17 +194,8 @@ subscriptionRoutes.post('/push-subscriptions', async (c) => {
       deviceId: parsed.output.deviceId ?? null,
       createdAt: now,
       updatedAt: now,
-    })
-    .onConflictDoUpdate({
-      target: pushSubscriptions.endpoint,
-      set: {
-        p256dh: parsed.output.keys.p256dh,
-        auth: parsed.output.keys.auth,
-        userId: user?.id ?? null,
-        deviceId: parsed.output.deviceId ?? null,
-        updatedAt: now,
-      },
     });
+  }
   return c.json({ ok: true });
 });
 
@@ -204,8 +215,31 @@ subscriptionRoutes.delete('/push-subscriptions', async (c) => {
   }
 
   const endpoint = c.req.query('endpoint') || '';
+  const deviceId = c.req.query('deviceId') || '';
   if (!endpoint) return jsonError(c, 400, 'VALIDATION_ERROR', 'Missing endpoint.');
-  await db.delete(pushSubscriptions).where(eq(pushSubscriptions.endpoint, endpoint));
+
+  if (user) {
+    await db
+      .delete(pushSubscriptions)
+      .where(
+        and(
+          eq(pushSubscriptions.endpoint, endpoint),
+          or(eq(pushSubscriptions.userId, user.id), isNull(pushSubscriptions.userId)),
+        ),
+      );
+  } else if (deviceId) {
+    await db
+      .delete(pushSubscriptions)
+      .where(
+        and(
+          eq(pushSubscriptions.endpoint, endpoint),
+          isNull(pushSubscriptions.userId),
+          eq(pushSubscriptions.deviceId, deviceId),
+        ),
+      );
+  } else {
+    return jsonError(c, 401, 'UNAUTHORIZED', 'Sign in or provide deviceId to unsubscribe.');
+  }
   return c.json({ ok: true });
 });
 

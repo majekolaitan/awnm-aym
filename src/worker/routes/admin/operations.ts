@@ -9,10 +9,12 @@ import { jsonError, type AppEnv } from '../../auth/middleware';
 import {
   assignments,
   auditLog,
+  emailQueue,
   events,
   exceptions,
   jobs,
   submissions,
+  units,
   usageCounters,
   user as userTable,
 } from '../../db/schema';
@@ -125,26 +127,33 @@ operationAdminRoutes.post('/events/:id/hide', async (c) => {
               occEnd: resolved.endAt,
               closesAt: ev.recurrenceJson ? resolved.startAt : ev.regClosesAt,
             });
-            // Never write NULL when holdHours is enabled, because NULL means "never expires".
-            holdByOcc.set(
-              s.occurrenceKey,
-              computedHold ?? now + ev.regHoldHours * 60 * 60 * 1000,
-            );
+            if (resolved.endAt > now) {
+              holdByOcc.set(
+                s.occurrenceKey,
+                computedHold ?? now + ev.regHoldHours * 60 * 60 * 1000,
+              );
+            }
           }
         }
 
-        const holdMapJson = JSON.stringify(Object.fromEntries(holdByOcc));
-        await c.env.DB.prepare(
-          `UPDATE submissions
-           SET hold_expires_at = CAST(json_extract(?, '$."' || occurrence_key || '"') AS INTEGER),
-               hold_reminded_at = NULL,
-               updated_at = ?
-           WHERE event_id = ?
-             AND status = 'pending_payment'
-             AND json_type(?, '$."' || occurrence_key || '"') IS NOT NULL`,
-        )
-          .bind(holdMapJson, now, id, holdMapJson)
-          .run();
+        if (holdByOcc.size > 0) {
+          const holdMapJson = JSON.stringify(Object.fromEntries(holdByOcc));
+          try {
+            await c.env.DB.prepare(
+              `UPDATE submissions
+               SET hold_expires_at = CAST(json_extract(?, '$."' || occurrence_key || '"') AS INTEGER),
+                   hold_reminded_at = NULL,
+                   updated_at = ?
+               WHERE event_id = ?
+                 AND status = 'pending_payment'
+                 AND json_type(?, '$."' || occurrence_key || '"') IS NOT NULL`,
+            )
+              .bind(holdMapJson, now, id, holdMapJson)
+              .run();
+          } catch (err) {
+            console.error('Failed to refresh payment holds after unhide:', err);
+          }
+        }
       }
     }
   }
@@ -156,21 +165,38 @@ operationAdminRoutes.post('/events/:id/hide', async (c) => {
         : 'This event is visible again.'
       : `This event was restored to ${restoredStatus} status.`;
 
+  const unitRow = await db
+    .select({ level: units.level })
+    .from(units)
+    .where(eq(units.id, ev.unitId))
+    .get();
+  const isHigherUnit = Boolean(
+    unitRow && (unitRow.level === 'gc' || unitRow.level === 'division' || unitRow.level === 'union'),
+  );
+  const directLeaders = await db
+    .select({ email: userTable.email })
+    .from(assignments)
+    .innerJoin(userTable, eq(assignments.userId, userTable.id))
+    .where(eq(assignments.unitId, ev.unitId));
+  const notifyMissionAdmins = isHigherUnit || directLeaders.length === 0;
+
   await createNotification(db, {
-    audienceType: 'unit_leaders',
-    audienceId: ev.unitId,
+    audienceType: notifyMissionAdmins ? 'mission_admins' : 'unit_leaders',
+    audienceId: notifyMissionAdmins ? 'all' : ev.unitId,
     type: hide ? 'event_hidden' : 'event_unhidden',
     title: hide ? `Event hidden: ${ev.title}` : `Event restored: ${ev.title}`,
     body: hide ? reason : restoreNotice,
     link: `/manage/events/${ev.id}`,
   });
 
-  // Email unit leaders when an event is hidden or unhidden (Spec §12)
-  const leaderEmails = await db
-    .select({ email: userTable.email })
-    .from(assignments)
-    .innerJoin(userTable, eq(assignments.userId, userTable.id))
-    .where(eq(assignments.unitId, ev.unitId));
+  // Email unit leaders (or Mission admins for higher/leaderless units) when hidden or unhidden
+  const leaderEmails = notifyMissionAdmins
+    ? await db
+        .select({ email: userTable.email })
+        .from(assignments)
+        .innerJoin(userTable, eq(assignments.userId, userTable.id))
+        .where(eq(assignments.role, 'mission_admin'))
+    : directLeaders;
   for (const leader of leaderEmails) {
     const subject = hide ? `Event hidden: ${ev.title}` : `Event restored: ${ev.title}`;
     const msg = hide
@@ -235,6 +261,27 @@ operationAdminRoutes.get('/usage', async (c) => {
     .where(sql`${jobs.doneAt} IS NULL AND ${jobs.attempts} >= 3`)
     .get();
 
+  const exhaustedEmailRow = await db
+    .select({ count: sql<number>`count(*)` })
+    .from(emailQueue)
+    .where(
+      sql`${emailQueue.sentAt} IS NULL AND ${emailQueue.droppedAt} IS NULL AND ${emailQueue.attempts} >= 5`,
+    )
+    .get();
+
+  const staleInFlightCutoff = Date.now() - 10 * 60 * 1000;
+  const staleInFlightRow = await db
+    .select({ count: sql<number>`count(*)` })
+    .from(emailQueue)
+    .where(
+      sql`${emailQueue.sentAt} IS NULL AND ${emailQueue.droppedAt} IS NULL AND ${emailQueue.lastError} = 'in_flight' AND ${emailQueue.updatedAt} < ${staleInFlightCutoff}`,
+    )
+    .get();
+
+  const exhaustedEmailsCount = Number(exhaustedEmailRow?.count ?? 0);
+  const staleInFlightEmailsCount = Number(staleInFlightRow?.count ?? 0);
+  const failedPushJobsCount = Number(failedRow?.count ?? 0);
+
   const lastRunRow = await db
     .select({ value: usageCounters.value })
     .from(usageCounters)
@@ -250,7 +297,9 @@ operationAdminRoutes.get('/usage', async (c) => {
     kvBytesLimit: KV_TOTAL_LIMIT_BYTES,
     catalogueBytes: catStats.gzipBytes ?? 0,
     catalogueBytesLimit: CATALOGUE_GZIP_LIMIT_BYTES,
-    failedJobsCount: Number(failedRow?.count ?? 0),
+    failedJobsCount: failedPushJobsCount + exhaustedEmailsCount + staleInFlightEmailsCount,
+    exhaustedEmailsCount,
+    staleInFlightEmailsCount,
     lastJobRunAt: lastRunRow?.value ?? null,
   });
 });

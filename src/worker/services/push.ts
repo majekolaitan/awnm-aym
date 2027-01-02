@@ -85,6 +85,7 @@ export async function sendWebPushToSub(
       method: req.method,
       headers: req.headers,
       body: req.body,
+      signal: AbortSignal.timeout(5_000),
     });
 
     if (res.status === 404 || res.status === 410) {

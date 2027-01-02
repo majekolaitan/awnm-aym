@@ -153,7 +153,8 @@ export function useEventEditor(id?: string) {
         setUnitOptions(ov.units);
         if (isNew && ov.units[0]) {
           const first = ov.units[0];
-          updateForm({
+          setForm((prev) => ({
+            ...prev,
             unitId: first.id,
             ...(first.bank
               ? {
@@ -162,7 +163,7 @@ export function useEventEditor(id?: string) {
                   accountNumber: first.bank.accountNumber,
                 }
               : {}),
-          });
+          }));
         }
         if (!isNew && id) {
           const res = await apiRequest<{ event: ManagedEvent }>(
@@ -486,6 +487,12 @@ export function useEventEditor(id?: string) {
     !originalIsSeries &&
     loadedEvent !== null &&
     loadedEvent.endAt < Date.now();
+  const isReadOnlyAdminView =
+    !isNew &&
+    !isPastPublished &&
+    loadedEvent !== null &&
+    !unitOptions.some((u) => u.id === loadedEvent.unitId);
+  const isReadOnly = isPastPublished || isReadOnlyAdminView;
 
   return {
     isNew,
@@ -496,6 +503,8 @@ export function useEventEditor(id?: string) {
     originalIsSeries,
     admin,
     isPastPublished,
+    isReadOnlyAdminView,
+    isReadOnly,
     form,
     updateForm,
     uploadingFlyer,

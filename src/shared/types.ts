@@ -397,6 +397,8 @@ export interface UsageSummary {
   catalogueBytes: number;
   catalogueBytesLimit: number;
   failedJobsCount: number;
+  exhaustedEmailsCount?: number;
+  staleInFlightEmailsCount?: number;
   lastJobRunAt: number | null;
 }
 

@@ -32,7 +32,7 @@ export async function insertSubmissionWithCapacity(
   },
 ): Promise<
   | { ok: true; submissionId: string; paymentRef: string }
-  | { ok: false; reason: 'full' | 'code_collision' }
+  | { ok: false; reason: 'full' | 'code_collision' | 'idempotency_conflict' }
 > {
   const {
     eventId,
@@ -169,11 +169,16 @@ export async function insertSubmissionWithCapacity(
       return { ok: true, submissionId, paymentRef };
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
-      const isCodeCollision =
-        msg.includes('UNIQUE constraint failed') &&
-        (msg.includes('payment_ref') || msg.includes('attendees.number'));
-      if (isCodeCollision && attempt < MAX_CODE_ATTEMPTS - 1) {
-        continue;
+      if (msg.includes('UNIQUE constraint failed')) {
+        if (msg.includes('idempotency_key')) {
+          return { ok: false, reason: 'idempotency_conflict' };
+        }
+        if (
+          (msg.includes('payment_ref') || msg.includes('attendees.number')) &&
+          attempt < MAX_CODE_ATTEMPTS - 1
+        ) {
+          continue;
+        }
       }
       throw err;
     }

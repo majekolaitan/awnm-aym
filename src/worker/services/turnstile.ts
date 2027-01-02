@@ -20,6 +20,7 @@ export async function verifyTurnstile(
     const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
       method: 'POST',
       body: form,
+      signal: AbortSignal.timeout(5_000),
     });
     if (!res.ok) return false;
     const data = (await res.json()) as TurnstileResponse;

@@ -197,6 +197,7 @@ export async function findDuplicateRegistrations(
   contactEmail: string | null,
   contactPhone: string | null,
   attendeesList: ReadonlyArray<NormalizedAttendee>,
+  nowMs: number = Date.now(),
 ): Promise<string | null> {
   if (attendeesList.length === 0) return null;
 
@@ -216,7 +217,7 @@ export async function findDuplicateRegistrations(
         eq(submissions.eventId, eventId),
         eq(submissions.occurrenceKey, occKey),
         sql`${attendees.cancelledAt} IS NULL`,
-        sql`${submissions.status} IN ('pending_payment', 'proof_submitted', 'confirmed')`,
+        sql`(${submissions.status} IN ('confirmed', 'proof_submitted') OR (${submissions.status} = 'pending_payment' AND (${submissions.holdExpiresAt} IS NULL OR ${submissions.holdExpiresAt} > ${nowMs})))`,
         inArray(attendees.normalisedName, uniqueNames),
       ),
     );

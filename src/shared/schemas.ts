@@ -65,6 +65,10 @@ export const recurrenceRuleSchema = v.pipe(
           : rule.interval <= 12,
     'Interval exceeds the maximum for this repeat pattern.',
   ),
+  v.check(
+    (rule) => !rule.weekdays || new Set(rule.weekdays).size === rule.weekdays.length,
+    'Duplicate weekdays are not allowed.',
+  ),
 );
 
 export const flyerKeySchema = v.pipe(

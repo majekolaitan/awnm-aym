@@ -329,6 +329,7 @@ export function buildCancelAndNotifyOccurrenceStatements(
             eventId,
             familyId: fam.id,
             occurrenceKey,
+            cancelledAt: now,
             title: `Date cancelled: ${eventTitle}`,
             body,
             link: `/e/${fam.slug}-${fam.code}?d=${dateLabel}`,

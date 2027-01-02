@@ -134,6 +134,7 @@ export async function postBrevoEmail(
         htmlContent: opts.htmlBody,
         textContent: opts.textBody,
       }),
+      signal: AbortSignal.timeout(10_000),
     });
 
     if (!res.ok) {

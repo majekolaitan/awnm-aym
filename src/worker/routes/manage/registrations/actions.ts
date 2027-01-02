@@ -63,6 +63,7 @@ async function applySubmissionAction(
 ): Promise<ActionResult> {
   const { sub, ev, action, note, attendeeId, now } = params;
   let newHold: number | null = null;
+  let resolvedOccEnd: number | null = null;
   if (
     ev.regHoldHours &&
     (action === 'reject' || action === 'undo' || action === 'reinstate')
@@ -73,6 +74,7 @@ async function applySubmissionAction(
       .where(and(eq(exceptions.eventId, ev.id), eq(exceptions.occurrenceKey, sub.occurrenceKey)))
       .get();
     const resolved = resolveOccurrenceSnapshot(ev, exc, sub.occurrenceKey);
+    resolvedOccEnd = resolved.endAt;
     const computedHold = computeHoldExpiry({
       now,
       holdHours: ev.regHoldHours,
@@ -80,8 +82,9 @@ async function applySubmissionAction(
       occEnd: resolved.endAt,
       closesAt: ev.recurrenceJson ? resolved.startAt : ev.regClosesAt,
     });
-    // Never write NULL when holdHours is enabled, because NULL means "never expires".
-    newHold = computedHold ?? now + ev.regHoldHours * 60 * 60 * 1000;
+    newHold =
+      computedHold ??
+      (resolved.endAt > now ? now + ev.regHoldHours * 60 * 60 * 1000 : null);
   }
   const holdExpired = isHoldExpired(sub, now);
 
@@ -305,6 +308,14 @@ async function applySubmissionAction(
           message: 'This action is only available while the event is published.',
         };
       }
+      if (resolvedOccEnd !== null && resolvedOccEnd <= now) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'CONFLICT',
+          message: 'Ended events cannot be reinstated.',
+        };
+      }
       const canReinstate =
         ALLOWED_TRANSITIONS.reinstate.includes(sub.status as RegistrationStatus) || holdExpired;
       if (!canReinstate) {
@@ -348,6 +359,7 @@ async function applySubmissionAction(
         .prepare(
           `UPDATE submissions
            SET status = 'pending_payment',
+               previous_status = 'expired',
                hold_expires_at = ?,
                hold_reminded_at = NULL,
                reason_or_note = ?,

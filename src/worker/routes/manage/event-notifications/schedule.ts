@@ -17,6 +17,7 @@ export function buildEventScheduleChangedStatements(
     origin: string;
     now: number;
     scheduleNote?: string;
+    cutoffOccurrenceKey?: string;
     requireEventExists?: boolean;
   },
 ): D1PreparedStatement[] {
@@ -31,6 +32,7 @@ export function buildEventScheduleChangedStatements(
     origin,
     now,
     scheduleNote,
+    cutoffOccurrenceKey,
     requireEventExists = false,
   } = params;
   const link = `/e/${fam.slug}-${fam.code}`;
@@ -56,11 +58,16 @@ export function buildEventScheduleChangedStatements(
     eventId,
     familyId: fam.id,
     occurrenceKey: isSeries ? '' : 'single',
+    ...(isSeries && cutoffOccurrenceKey ? { cutoffOccurrenceKey } : {}),
     title: `Event updated: ${title}`,
     body: summary,
     link,
   });
 
+  const upcomingClause =
+    isSeries && cutoffOccurrenceKey ? 'AND occurrence_key >= ?' : '';
+  const upcomingBinds: Array<string | number> =
+    isSeries && cutoffOccurrenceKey ? [cutoffOccurrenceKey] : [];
   const existsClause = requireEventExists
     ? 'AND EXISTS (SELECT 1 FROM events WHERE id = ?)'
     : '';
@@ -88,6 +95,7 @@ export function buildEventScheduleChangedStatements(
          WHERE event_id = ?
            AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
            AND user_id IS NOT NULL
+           ${upcomingClause}
            ${existsClause}`,
       )
       .bind(
@@ -96,6 +104,7 @@ export function buildEventScheduleChangedStatements(
         clip(link, 300),
         now,
         eventId,
+        ...upcomingBinds,
         ...existsBinds,
       ),
     rawDb
@@ -115,6 +124,7 @@ export function buildEventScheduleChangedStatements(
            AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
            AND email IS NOT NULL
            AND trim(email) != ''
+           ${upcomingClause}
            ${existsClause}
          ON CONFLICT (dedupe_key) DO NOTHING`,
       )
@@ -127,6 +137,7 @@ export function buildEventScheduleChangedStatements(
         now,
         now,
         eventId,
+        ...upcomingBinds,
         ...existsBinds,
       ),
   ];
@@ -145,6 +156,7 @@ export async function notifyEventScheduleChanged(
     origin: string;
     now: number;
     scheduleNote?: string;
+    cutoffOccurrenceKey?: string;
   },
 ) {
   await rawDb.batch(buildEventScheduleChangedStatements(rawDb, params));

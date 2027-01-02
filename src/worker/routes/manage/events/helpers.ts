@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import type * as v from 'valibot';
-import { MAX_EVENT_DURATION_DAYS } from '../../../../shared/constants';
+import { MAX_EVENT_DURATION_DAYS, MAX_SERIES_COUNT } from '../../../../shared/constants';
 import {
   formatLagosDateKey,
   isValidHttpUrl,
@@ -22,6 +22,125 @@ type ExceptionInput = v.InferOutput<typeof eventExceptionWriteSchema>;
 const MS_PER_DAY = 86400000;
 const MAX_LOOKAHEAD_DAYS = 730;
 const OCC_KEY_GLOB = '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]';
+
+export function hasLocationOrScheduleChanged(
+  existing: Pick<
+    EventRow,
+    | 'startAt'
+    | 'endAt'
+    | 'allDay'
+    | 'recurrenceJson'
+    | 'onlineOnly'
+    | 'venue'
+    | 'street'
+    | 'town'
+    | 'state'
+    | 'onlineLink'
+  >,
+  input: EventWriteInput,
+  nextRecurrenceJson: string | null,
+): { scheduleChanged: boolean; dateOrVenueChanged: boolean } {
+  const scheduleChanged =
+    existing.startAt !== input.startAt ||
+    existing.endAt !== input.endAt ||
+    existing.allDay !== input.allDay ||
+    existing.recurrenceJson !== nextRecurrenceJson;
+  const dateOrVenueChanged =
+    scheduleChanged ||
+    existing.onlineOnly !== input.onlineOnly ||
+    existing.venue !== (input.onlineOnly ? '' : input.venue) ||
+    existing.street !== (input.onlineOnly ? '' : input.street) ||
+    existing.town !== (input.onlineOnly ? '' : input.town) ||
+    existing.state !== input.state ||
+    existing.onlineLink !== input.onlineLink;
+  return { scheduleChanged, dateOrVenueChanged };
+}
+
+export function computeEffectiveSeriesEndDate(
+  recurrence: EventWriteInput['recurrence'],
+  startAt: number,
+  endAt: number,
+  allDay: boolean,
+  existingSeriesEndDate: string | null = null,
+): string | null {
+  if (!recurrence) return null;
+
+  let ruleEnd: string | null = null;
+  if (recurrence.endMode === 'until_date' && recurrence.untilDate) {
+    ruleEnd = recurrence.untilDate;
+  } else if (recurrence.endMode === 'count' && recurrence.count) {
+    const targetCount = Math.min(recurrence.count, MAX_SERIES_COUNT);
+    const stub = {
+      id: 'calc',
+      familyId: 'calc',
+      code: 'AAAAAA',
+      slug: 'calc',
+      unitId: 'calc',
+      title: 'calc',
+      categoryId: 'calc',
+      description: '',
+      startAt,
+      endAt,
+      allDay,
+      timezone: 'Africa/Lagos',
+      onlineOnly: true,
+      venue: '',
+      street: '',
+      town: '',
+      state: 'FCT',
+      onlineLink: '',
+      contactName: 'calc',
+      contactPhone: '+2348000000000',
+      flyerKey: null,
+      recurrence,
+      seriesEndDate: existingSeriesEndDate,
+      prevEventId: null,
+      status: 'published' as const,
+      hiddenReason: null,
+      cancelledReason: null,
+      reminders: [],
+      registration: {
+        enabled: false,
+        eligibility: 'public' as const,
+        capacity: null,
+        opensAt: null,
+        closesAt: null,
+        seriesOpensDaysBefore: 7,
+        feeKobo: 0,
+        holdHours: null,
+        groupEnabled: false,
+        groupMaxSize: 30,
+      },
+      exceptions: [],
+      version: 1,
+      updatedAt: 0,
+    };
+
+    let cursor = startAt - MS_PER_DAY;
+    let found = 0;
+    let lastDate: string | null = null;
+    const seen = new Set<string>();
+    for (let i = 0; i < 400 && found < targetCount; i++) {
+      const windowEnd = cursor + 185 * MS_PER_DAY;
+      const occs = expand(stub, [], cursor, windowEnd);
+      for (const occ of occs) {
+        if (!seen.has(occ.occurrenceKey)) {
+          seen.add(occ.occurrenceKey);
+          found++;
+          lastDate = occ.originalDate;
+          if (found >= targetCount) break;
+        }
+      }
+      cursor = windowEnd;
+    }
+    ruleEnd = lastDate;
+  }
+
+  if (existingSeriesEndDate && ruleEnd) {
+    return existingSeriesEndDate < ruleEnd ? existingSeriesEndDate : ruleEnd;
+  }
+  return existingSeriesEndDate ?? ruleEnd;
+}
 
 export function validateEventDomain(
   input: EventWriteInput,
@@ -223,6 +342,8 @@ export type WholeSeriesMigrationPlan =
       ok: true;
       subKeyMap: Record<string, string>;
       excKeyMap: Record<string, string>;
+      validDateMapJson: string;
+      minDateKey: string;
       remappedLiveCount: number;
     }
   | {
@@ -292,7 +413,14 @@ export async function planWholeSeriesScheduleMigration(
   });
 
   if (upcomingLiveKeys.length === 0 && upcomingSubKeys.length === 0 && upcomingExcs.length === 0) {
-    return { ok: true, subKeyMap: {}, excKeyMap: {}, remappedLiveCount: 0 };
+    return {
+      ok: true,
+      subKeyMap: {},
+      excKeyMap: {},
+      validDateMapJson: '{}',
+      minDateKey: formatLagosDateKey(now),
+      remappedLiveCount: 0,
+    };
   }
 
   const todayKey = formatLagosDateKey(now);
@@ -352,7 +480,15 @@ export async function planWholeSeriesScheduleMigration(
     }
   }
 
-  return { ok: true, subKeyMap, excKeyMap, remappedLiveCount };
+  const validDateMapJson = JSON.stringify(Object.fromEntries(newDates.entries()));
+  return {
+    ok: true,
+    subKeyMap,
+    excKeyMap,
+    validDateMapJson,
+    minDateKey: todayKey,
+    remappedLiveCount,
+  };
 }
 
 export function buildEventUpdateStatement(
@@ -367,6 +503,8 @@ export function buildEventUpdateStatement(
     timezone: string;
     status: string;
     notifiedAt: number | null;
+    seriesEndDate: string | null;
+    liveGuard?: { minDateKey: string; validDateMapJson: string };
     now: number;
   },
 ): D1PreparedStatement {
@@ -380,10 +518,25 @@ export function buildEventUpdateStatement(
     timezone,
     status,
     notifiedAt,
+    seriesEndDate,
+    liveGuard,
     now,
   } = params;
   const whereStatusClause = expectedStatus ? ' AND status = ?' : '';
   const whereStatusBinds = expectedStatus ? [expectedStatus] : [];
+  const liveGuardClause = liveGuard
+    ? ` AND NOT EXISTS (
+         SELECT 1 FROM submissions s
+         WHERE s.event_id = events.id
+           AND s.status IN ('pending_payment', 'proof_submitted', 'confirmed')
+           AND substr(s.occurrence_key, 1, 10) >= ?
+           AND substr(s.occurrence_key, 1, 10) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+           AND json_extract(?, '$."' || substr(s.occurrence_key, 1, 10) || '"') IS NULL
+       )`
+    : '';
+  const liveGuardBinds: Array<string | number> = liveGuard
+    ? [liveGuard.minDateKey, liveGuard.validDateMapJson]
+    : [];
   return rawDb
     .prepare(
       `UPDATE events
@@ -404,6 +557,7 @@ export function buildEventUpdateStatement(
            contact_phone = ?,
            flyer_key = ?,
            recurrence_json = ?,
+           series_end_date = ?,
            reminders_json = ?,
            status = ?,
            notify_members = ?,
@@ -423,7 +577,7 @@ export function buildEventUpdateStatement(
            bank_account_number = ?,
            version = version + 1,
            updated_at = ?
-       WHERE id = ? AND version = ?${whereStatusClause}`,
+       WHERE id = ? AND version = ?${whereStatusClause}${liveGuardClause}`,
     )
     .bind(
       input.title,
@@ -443,6 +597,7 @@ export function buildEventUpdateStatement(
       contactPhone,
       input.flyerKey,
       input.recurrence ? JSON.stringify(input.recurrence) : null,
+      seriesEndDate,
       JSON.stringify(input.reminders),
       status,
       input.notifyMembers ? 1 : 0,
@@ -464,6 +619,7 @@ export function buildEventUpdateStatement(
       id,
       expectedVersion,
       ...whereStatusBinds,
+      ...liveGuardBinds,
     );
 }
 
