@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import { DEFAULT_HOLD_HOURS } from '../../../../shared/constants';
-import { slugify } from '../../../../shared/format';
+import { formatLagosOccurrenceKey, slugify } from '../../../../shared/format';
 import {
   canManageUnitEvents,
   canManageUnitRegistrations,
@@ -451,13 +451,17 @@ eventCrudRoutes.post('/events/:id/cancel', async (c) => {
     return jsonError(c, 409, 'CONFLICT', 'Only published events can be cancelled.');
   }
 
+  const now = Date.now();
+  if (!existing.recurrenceJson && existing.endAt <= now) {
+    return jsonError(c, 409, 'CONFLICT', 'Ended events cannot be cancelled.');
+  }
+
   const fam = await db
     .select()
     .from(eventFamilies)
     .where(eq(eventFamilies.id, existing.familyId))
     .get();
 
-  const now = Date.now();
   const nextVersion = existing.version + 1;
   const reason = (body.reason ?? '').trim().slice(0, 300) || 'Cancelled by organiser';
 
@@ -474,6 +478,8 @@ eventCrudRoutes.post('/events/:id/cancel', async (c) => {
       reason,
       now,
       guardVersion: nextVersion,
+      isSeries: existing.recurrenceJson !== null,
+      cutoffOccurrenceKey: formatLagosOccurrenceKey(now),
     }),
     c.env.DB.prepare(
       `INSERT INTO audit_log (id, actor_user_id, actor_label, action, target_type, target_id, details, created_at)

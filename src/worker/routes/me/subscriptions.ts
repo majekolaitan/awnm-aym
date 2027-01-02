@@ -216,7 +216,7 @@ subscriptionRoutes.post('/invitations/:token/accept', requireAuth, async (c) => 
   const now = Date.now();
 
   const inv = await db.select().from(invitations).where(eq(invitations.token, token)).get();
-  if (!inv || inv.acceptedAt || inv.expiresAt < now) {
+  if (!inv) {
     return jsonError(c, 404, 'NOT_FOUND', 'This invitation is invalid or has expired.');
   }
   if (inv.email.toLowerCase() !== user.email.toLowerCase()) {
@@ -234,6 +234,17 @@ subscriptionRoutes.post('/invitations/:token/accept', requireAuth, async (c) => 
       ),
     )
     .get();
+
+  if (inv.acceptedAt) {
+    if (existingRole) {
+      return c.json({ ok: true, alreadyAccepted: true });
+    }
+    return jsonError(c, 409, 'CONFLICT', 'This invitation has already been used.');
+  }
+
+  if (inv.expiresAt < now) {
+    return jsonError(c, 404, 'NOT_FOUND', 'This invitation is invalid or has expired.');
+  }
 
   if (!existingRole) {
     await db

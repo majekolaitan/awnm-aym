@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
 import { findClashes } from '@shared/clashes';
-import { formatLocalDateTimeInput } from '@shared/format';
+import { formatLocalDateTimeInput, parseLocalDateTimeInput } from '@shared/format';
 import { isMissionAdmin } from '@shared/permissions';
-import { expand } from '@shared/recurrence';
+import { expand, getAllDayBounds } from '@shared/recurrence';
 import type { ClashSummary, ManagedEvent } from '@shared/types';
 import { useApp } from '../../../context';
 import { ApiError, apiRequest } from '../../../lib/api';
@@ -259,23 +259,64 @@ export function useEventEditor(id?: string) {
           setSaving(false);
           return;
         }
+        if (!loadedEvent) {
+          setError('Event data is still loading. Try again.');
+          setErrorSeq((n) => n + 1);
+          setSaving(false);
+          return;
+        }
+        const baseStartMs = parseLocalDateTimeInput(targetOccKey);
+        const baseDurationMs = Math.max(60 * 1000, loadedEvent.endAt - loadedEvent.startAt);
+        const baseRawEndMs = baseStartMs !== null ? baseStartMs + baseDurationMs : null;
+        const baseBounds =
+          baseStartMs !== null && baseRawEndMs !== null && loadedEvent.allDay
+            ? getAllDayBounds(baseStartMs, baseRawEndMs)
+            : { startAt: baseStartMs, endAt: baseRawEndMs };
+
+        const allDayChanged = payload.allDay !== loadedEvent.allDay;
+        const onlineOnlyChanged = payload.onlineOnly !== loadedEvent.onlineOnly;
+        const nextVenue = payload.onlineOnly ? '' : payload.venue;
+        const nextTown = payload.onlineOnly ? '' : payload.town;
+        const nextStreet = payload.onlineOnly ? '' : payload.street;
+
         await apiRequest(`/api/manage/events/${encodeURIComponent(id!)}/exceptions`, {
           method: 'PUT',
           body: JSON.stringify({
             occurrenceKey: targetOccKey,
             cancelled: false,
             reason: null,
-            startAt: payload.startAt,
-            endAt: payload.endAt,
-            allDay: payload.allDay,
-            venue: payload.onlineOnly ? '' : payload.venue,
-            town: payload.onlineOnly ? '' : payload.town,
-            street: payload.onlineOnly ? '' : payload.street,
-            state: payload.state,
-            onlineOnly: payload.onlineOnly,
-            onlineLink: payload.onlineLink,
-            title: payload.title,
-            description: payload.description,
+            startAt:
+              allDayChanged || payload.startAt !== baseBounds.startAt
+                ? payload.startAt
+                : null,
+            endAt:
+              allDayChanged || payload.endAt !== baseBounds.endAt
+                ? payload.endAt
+                : null,
+            allDay: allDayChanged ? payload.allDay : null,
+            venue:
+              onlineOnlyChanged || nextVenue !== loadedEvent.venue
+                ? nextVenue
+                : null,
+            town:
+              onlineOnlyChanged || nextTown !== loadedEvent.town
+                ? nextTown
+                : null,
+            street:
+              onlineOnlyChanged || nextStreet !== loadedEvent.street
+                ? nextStreet
+                : null,
+            state: payload.state !== loadedEvent.state ? payload.state : null,
+            onlineOnly: onlineOnlyChanged ? payload.onlineOnly : null,
+            onlineLink:
+              payload.onlineLink !== loadedEvent.onlineLink
+                ? payload.onlineLink
+                : null,
+            title: payload.title !== loadedEvent.title ? payload.title : null,
+            description:
+              payload.description !== loadedEvent.description
+                ? payload.description
+                : null,
             clashOverride: overrideClash,
           }),
         });

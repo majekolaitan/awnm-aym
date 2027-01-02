@@ -1,10 +1,20 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import * as v from 'valibot';
-import { MAX_EVENT_DURATION_DAYS } from '../../../../shared/constants';
-import { formatLagosDateKey, isValidHttpUrl, lagosLocalToUtcMs } from '../../../../shared/format';
+import { MAX_EVENT_DURATION_DAYS, MAX_SERIES_COUNT } from '../../../../shared/constants';
+import {
+  formatLagosDateKey,
+  isValidHttpUrl,
+  lagosLocalToUtcMs,
+  parseDateKey,
+} from '../../../../shared/format';
 import { canManageUnitEvents } from '../../../../shared/permissions';
-import { dayBeforeDateKey, describeRule, findOccurrenceByKey } from '../../../../shared/recurrence';
+import {
+  dayBeforeDateKey,
+  describeRule,
+  expand,
+  findOccurrenceByKey,
+} from '../../../../shared/recurrence';
 import { eventExceptionWriteSchema, eventWriteSchema } from '../../../../shared/schemas';
 import { jsonError, type AppEnv } from '../../../auth/middleware';
 import { events, eventFamilies, exceptions, submissions } from '../../../db/schema';
@@ -40,6 +50,38 @@ function buildSplitDateMapJson(newDates: Map<string, string>, splitDate: string)
     }
   }
   return JSON.stringify(mapObj);
+}
+
+const MS_PER_DAY = 86400000;
+
+function countOccurrencesBeforeDate(
+  evPub: ReturnType<typeof mapPublicEvent>,
+  splitDateKey: string,
+): number {
+  const [sy, sm, sd] = parseDateKey(splitDateKey);
+  const splitMidnightMs = lagosLocalToUtcMs(sy, sm, sd, 0, 0);
+  if (splitMidnightMs <= evPub.startAt) return 0;
+
+  let cursor = evPub.startAt - MS_PER_DAY;
+  let count = 0;
+  let safety = 0;
+  const seenKeys = new Set<string>();
+
+  while (cursor < splitMidnightMs && count < MAX_SERIES_COUNT && safety < 300) {
+    safety++;
+    const windowEnd = Math.min(splitMidnightMs, cursor + 185 * MS_PER_DAY);
+    const chunk = expand(evPub, [], cursor, windowEnd);
+    for (const occ of chunk) {
+      if (occ.originalDate < splitDateKey && !seenKeys.has(occ.occurrenceKey)) {
+        seenKeys.add(occ.occurrenceKey);
+        count++;
+        if (count >= MAX_SERIES_COUNT) break;
+      }
+    }
+    cursor = windowEnd;
+  }
+
+  return count;
 }
 
 // Edit or cancel a single occurrence of a series ("This occurrence only")
@@ -137,6 +179,57 @@ eventSeriesRoutes.put('/events/:id/exceptions', async (c) => {
     }
   }
 
+  const allDayChanged = input.allDay !== null && input.allDay !== existing.allDay;
+  const onlineOnlyChanged =
+    input.onlineOnly !== null && input.onlineOnly !== existing.onlineOnly;
+
+  const normStartAt =
+    !input.cancelled &&
+    (allDayChanged || (input.startAt !== null && input.startAt !== baseOcc.startAt))
+      ? input.startAt
+      : null;
+  const normEndAt =
+    !input.cancelled &&
+    (allDayChanged || (input.endAt !== null && input.endAt !== baseOcc.endAt))
+      ? input.endAt
+      : null;
+  const normAllDay = !input.cancelled && allDayChanged ? input.allDay : null;
+  const normOnlineOnly = !input.cancelled && onlineOnlyChanged ? input.onlineOnly : null;
+  const normVenue =
+    !input.cancelled &&
+    input.venue !== null &&
+    (onlineOnlyChanged || input.venue !== existing.venue)
+      ? input.venue
+      : null;
+  const normTown =
+    !input.cancelled &&
+    input.town !== null &&
+    (onlineOnlyChanged || input.town !== existing.town)
+      ? input.town
+      : null;
+  const normStreet =
+    !input.cancelled &&
+    input.street !== null &&
+    (onlineOnlyChanged || input.street !== existing.street)
+      ? input.street
+      : null;
+  const normState =
+    !input.cancelled && input.state !== null && input.state !== existing.state
+      ? input.state
+      : null;
+  const normOnlineLink =
+    !input.cancelled && input.onlineLink !== null && input.onlineLink !== existing.onlineLink
+      ? input.onlineLink
+      : null;
+  const normTitle =
+    !input.cancelled && input.title !== null && input.title !== existing.title
+      ? input.title
+      : null;
+  const normDescription =
+    !input.cancelled && input.description !== null && input.description !== existing.description
+      ? input.description
+      : null;
+
   const batchStmts: D1PreparedStatement[] = [
     c.env.DB.prepare(
       `INSERT INTO exceptions (
@@ -164,17 +257,17 @@ eventSeriesRoutes.put('/events/:id/exceptions', async (c) => {
       input.occurrenceKey,
       input.cancelled ? 1 : 0,
       input.reason,
-      input.startAt,
-      input.endAt,
-      input.allDay === null ? null : input.allDay ? 1 : 0,
-      input.venue,
-      input.town,
-      input.street,
-      input.state,
-      input.onlineOnly === null ? null : input.onlineOnly ? 1 : 0,
-      input.onlineLink,
-      input.title,
-      input.description,
+      normStartAt,
+      normEndAt,
+      normAllDay === null ? null : normAllDay ? 1 : 0,
+      normVenue,
+      normTown,
+      normStreet,
+      normState,
+      normOnlineOnly === null ? null : normOnlineOnly ? 1 : 0,
+      normOnlineLink,
+      normTitle,
+      normDescription,
       now,
       now,
     ),
@@ -479,6 +572,24 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
     );
 
   const newEventId = randomId('ev');
+  let effectiveRecurrence = input.recurrence;
+  let effectiveRecurrenceJson = nextRecurrenceJson;
+  if (input.recurrence.endMode === 'count' && typeof input.recurrence.count === 'number') {
+    const existingPub = mapPublicEvent(existing, fam, []);
+    const priorCount = countOccurrencesBeforeDate(existingPub, splitDate);
+    const remainingCount = input.recurrence.count - priorCount;
+    if (remainingCount < 1) {
+      return jsonError(
+        c,
+        400,
+        'VALIDATION_ERROR',
+        'No occurrences remain with that count after splitting.',
+      );
+    }
+    effectiveRecurrence = { ...input.recurrence, count: remainingCount };
+    effectiveRecurrenceJson = JSON.stringify(effectiveRecurrence);
+  }
+
   const candidatePub = mapPublicEvent(
     {
       ...existing,
@@ -486,7 +597,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
       startAt: input.startAt,
       endAt: input.endAt,
       allDay: input.allDay,
-      recurrenceJson: nextRecurrenceJson,
+      recurrenceJson: effectiveRecurrenceJson,
       seriesEndDate: existing.seriesEndDate,
     },
     fam,
@@ -579,7 +690,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
         input.contactName,
         contactPhone,
         input.flyerKey,
-        nextRecurrenceJson,
+        effectiveRecurrenceJson,
         existing.seriesEndDate,
         id,
         JSON.stringify(input.reminders),
@@ -683,7 +794,7 @@ eventSeriesRoutes.post('/events/:id/split', async (c) => {
         venue: input.onlineOnly ? 'Online' : input.venue,
         origin: c.get('origin'),
         now,
-        scheduleNote: describeRule(input.recurrence, input.startAt),
+        scheduleNote: describeRule(effectiveRecurrence, input.startAt),
         requireEventExists: true,
       }),
     );

@@ -12,9 +12,20 @@ export function buildCancelAndNotifyEventStatements(
     reason: string;
     now: number;
     guardVersion?: number;
+    isSeries?: boolean;
+    cutoffOccurrenceKey?: string;
   },
 ): D1PreparedStatement[] {
-  const { eventId, fam, eventTitle, reason, now, guardVersion } = params;
+  const {
+    eventId,
+    fam,
+    eventTitle,
+    reason,
+    now,
+    guardVersion,
+    isSeries = false,
+    cutoffOccurrenceKey,
+  } = params;
   const expiresAt = now + EMAIL_DROP_AFTER_MS;
   const subject = `Cancelled: ${eventTitle}`;
   const textBody = `${eventTitle} has been cancelled. Reason: ${reason}`;
@@ -34,6 +45,11 @@ export function buildCancelAndNotifyEventStatements(
       'No further action is needed.',
     ],
   });
+
+  const filterUpcomingClause =
+    isSeries && cutoffOccurrenceKey ? 'AND occurrence_key >= ?' : '';
+  const upcomingBinds: Array<string | number> =
+    isSeries && cutoffOccurrenceKey ? [cutoffOccurrenceKey] : [];
 
   const andGuardClause =
     guardVersion !== undefined
@@ -61,9 +77,17 @@ export function buildCancelAndNotifyEventStatements(
          WHERE event_id = ?
            AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
            AND user_id IS NOT NULL
+           ${filterUpcomingClause}
            ${andGuardClause}`,
       )
-      .bind(clip(`Cancelled: ${eventTitle}`, 140), clip(reason, 500), now, eventId, ...guardBinds),
+      .bind(
+        clip(`Cancelled: ${eventTitle}`, 140),
+        clip(reason, 500),
+        now,
+        eventId,
+        ...upcomingBinds,
+        ...guardBinds,
+      ),
     rawDb
       .prepare(
         `INSERT INTO email_queue (
@@ -82,10 +106,21 @@ export function buildCancelAndNotifyEventStatements(
            AND fee_kobo > 0
            AND email IS NOT NULL
            AND trim(email) != ''
+           ${filterUpcomingClause}
            ${andGuardClause}
          ON CONFLICT (dedupe_key) DO NOTHING`,
       )
-      .bind(subject, refundHtml, textBody, expiresAt, now, now, eventId, ...guardBinds),
+      .bind(
+        subject,
+        refundHtml,
+        textBody,
+        expiresAt,
+        now,
+        now,
+        eventId,
+        ...upcomingBinds,
+        ...guardBinds,
+      ),
     rawDb
       .prepare(
         `INSERT INTO email_queue (
@@ -104,10 +139,21 @@ export function buildCancelAndNotifyEventStatements(
            AND NOT (status IN ('confirmed', 'proof_submitted') AND fee_kobo > 0)
            AND email IS NOT NULL
            AND trim(email) != ''
+           ${filterUpcomingClause}
            ${andGuardClause}
          ON CONFLICT (dedupe_key) DO NOTHING`,
       )
-      .bind(subject, standardHtml, textBody, expiresAt, now, now, eventId, ...guardBinds),
+      .bind(
+        subject,
+        standardHtml,
+        textBody,
+        expiresAt,
+        now,
+        now,
+        eventId,
+        ...upcomingBinds,
+        ...guardBinds,
+      ),
   ];
 
   if (fam) {
@@ -151,9 +197,10 @@ export function buildCancelAndNotifyEventStatements(
              updated_at = ?
          WHERE event_id = ?
            AND status IN ('pending_payment', 'proof_submitted', 'confirmed')
+           ${filterUpcomingClause}
            ${andGuardClause}`,
       )
-      .bind(now, eventId, ...guardBinds),
+      .bind(now, eventId, ...upcomingBinds, ...guardBinds),
   );
 
   return stmts;
