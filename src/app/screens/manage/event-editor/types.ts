@@ -6,8 +6,10 @@ import {
   DEFAULT_SERIES_OPENS_DAYS,
 } from '@shared/constants';
 import {
+  formatLagosDateKey,
   formatLocalDateTimeInput,
   lagosLocalToUtcMs,
+  parseDateKey,
   parseLocalDateTimeInput,
   toZoneDate,
 } from '@shared/format';
@@ -108,6 +110,44 @@ export interface EventFormState {
 
 export type UpdateForm = (patch: Partial<EventFormState>) => void;
 
+export function toDateInputValue(value: string): string {
+  return value.slice(0, 10);
+}
+
+export function formatAllDayStartInput(ms: number): string {
+  return formatLagosDateKey(ms);
+}
+
+export function formatAllDayEndInput(startAt: number, endAt: number): string {
+  return formatLagosDateKey(Math.max(startAt, endAt - 1));
+}
+
+export function parseAllDayStart(value: string): number | null {
+  const trimmed = value.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+  const [y, m, d] = parseDateKey(trimmed);
+  const ms = lagosLocalToUtcMs(y, m, d, 0, 0);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+export function parseAllDayEndExclusive(value: string): number | null {
+  const trimmed = value.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+  const [y, m, d] = parseDateKey(trimmed);
+  const ms = lagosLocalToUtcMs(y, m, d, 23, 59) + 60 * 1000;
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function formatStartInputForEvent(startAt: number, allDay: boolean): string {
+  return allDay ? formatAllDayStartInput(startAt) : formatLocalDateTimeInput(startAt);
+}
+
+function formatEndInputForEvent(startAt: number, endAt: number, allDay: boolean): string {
+  return allDay
+    ? formatAllDayEndInput(startAt, endAt)
+    : formatLocalDateTimeInput(endAt);
+}
+
 function getDefaultEventTimes(nowMs: number = Date.now()): {
   startInput: string;
   endInput: string;
@@ -197,8 +237,8 @@ export function managedEventToFormState(ev: ManagedEvent): EventFormState {
     title: ev.title,
     categoryId: ev.categoryId,
     description: ev.description,
-    startInput: formatLocalDateTimeInput(ev.startAt),
-    endInput: formatLocalDateTimeInput(ev.endAt),
+    startInput: formatStartInputForEvent(ev.startAt, ev.allDay),
+    endInput: formatEndInputForEvent(ev.startAt, ev.endAt, ev.allDay),
     timezone: ev.timezone || 'Africa/Lagos',
     allDay: ev.allDay,
     onlineOnly: ev.onlineOnly,
@@ -251,8 +291,8 @@ export function computeSeriesScopePatch(
 ): Partial<EventFormState> {
   if (nextScope === 'whole') {
     return {
-      startInput: formatLocalDateTimeInput(baseEvent.startAt),
-      endInput: formatLocalDateTimeInput(baseEvent.endAt),
+      startInput: formatStartInputForEvent(baseEvent.startAt, baseEvent.allDay),
+      endInput: formatEndInputForEvent(baseEvent.startAt, baseEvent.endAt, baseEvent.allDay),
       allDay: baseEvent.allDay,
       title: baseEvent.title,
       description: baseEvent.description,
@@ -271,8 +311,8 @@ export function computeSeriesScopePatch(
   if (nextScope === 'single') {
     if (matched) {
       return {
-        startInput: formatLocalDateTimeInput(matched.startAt),
-        endInput: formatLocalDateTimeInput(matched.endAt),
+        startInput: formatStartInputForEvent(matched.startAt, matched.allDay),
+        endInput: formatEndInputForEvent(matched.startAt, matched.endAt, matched.allDay),
         allDay: matched.allDay,
         title: matched.title,
         description: matched.description,
@@ -287,15 +327,13 @@ export function computeSeriesScopePatch(
     const parsedStart = parseLocalDateTimeInput(occKey);
     if (parsedStart !== null) {
       return {
-        startInput: formatLocalDateTimeInput(parsedStart),
-        endInput: formatLocalDateTimeInput(parsedStart + durationMs),
+        startInput: formatStartInputForEvent(parsedStart, baseEvent.allDay),
+        endInput: formatEndInputForEvent(parsedStart, parsedStart + durationMs, baseEvent.allDay),
       };
     }
     return {};
   }
 
-  // 'following': keep base series details and set start/end to the occurrence's scheduled date & time
-  // (using occKey rather than a single-date exception override so startAt stays on splitDate)
   const basePatch: Partial<EventFormState> = {
     title: baseEvent.title,
     description: baseEvent.description,
@@ -312,28 +350,95 @@ export function computeSeriesScopePatch(
   if (parsedStart !== null) {
     return {
       ...basePatch,
-      startInput: formatLocalDateTimeInput(parsedStart),
-      endInput: formatLocalDateTimeInput(parsedStart + durationMs),
+      startInput: formatStartInputForEvent(parsedStart, baseEvent.allDay),
+      endInput: formatEndInputForEvent(parsedStart, parsedStart + durationMs, baseEvent.allDay),
     };
   }
   if (matched) {
     return {
       ...basePatch,
-      startInput: formatLocalDateTimeInput(matched.startAt),
-      endInput: formatLocalDateTimeInput(matched.endAt),
+      startInput: formatStartInputForEvent(matched.startAt, baseEvent.allDay),
+      endInput: formatEndInputForEvent(matched.startAt, matched.endAt, baseEvent.allDay),
     };
   }
   return basePatch;
 }
+
+export interface EventPayload {
+  unitId: string;
+  title: string;
+  categoryId: string;
+  description: string;
+  startAt: number;
+  endAt: number;
+  allDay: boolean;
+  timezone: string;
+  onlineOnly: boolean;
+  venue: string;
+  street: string;
+  town: string;
+  state: string;
+  onlineLink: string;
+  contactName: string;
+  contactPhone: string;
+  flyerKey: string | null;
+  recurrence: RecurrenceRule | null;
+  reminders: ReminderOffset[];
+  notifyMembers: boolean;
+  status: 'draft' | 'published';
+  registration: {
+    enabled: boolean;
+    eligibility: 'public' | 'members' | 'leaders';
+    capacity: number | null;
+    opensAt: number | null;
+    closesAt: number | null;
+    seriesOpensDaysBefore: number;
+    feeNaira: number;
+    holdHours: number | null;
+    groupEnabled: boolean;
+    groupMaxSize: number;
+  };
+  bank: BankAccount | null;
+  clashOverride: boolean;
+  version: number | undefined;
+}
+
+export type BuildEventPayloadResult =
+  | { ok: true; payload: EventPayload }
+  | { ok: false; message: string; fields: Record<string, string> };
 
 export function buildEventPayload(
   form: EventFormState,
   targetStatus: 'draft' | 'published',
   clashOverride: boolean,
   version: number | undefined,
-) {
-  const startAt = parseLocalDateTimeInput(form.startInput) ?? Date.now();
-  const endAt = parseLocalDateTimeInput(form.endInput) ?? startAt + 7200000;
+): BuildEventPayloadResult {
+  const startAt = form.allDay
+    ? parseAllDayStart(form.startInput)
+    : parseLocalDateTimeInput(form.startInput);
+  const endAt = form.allDay
+    ? parseAllDayEndExclusive(form.endInput)
+    : parseLocalDateTimeInput(form.endInput);
+
+  if (startAt === null || endAt === null) {
+    const fields: Record<string, string> = {};
+    if (startAt === null) {
+      fields['startAt'] = form.allDay
+        ? 'Enter a valid start date.'
+        : 'Enter a valid start date and time.';
+    }
+    if (endAt === null) {
+      fields['endAt'] = form.allDay
+        ? 'Enter a valid end date.'
+        : 'Enter a valid end date and time.';
+    }
+    return {
+      ok: false,
+      message: 'Enter valid start and end dates.',
+      fields,
+    };
+  }
+
   const maxInterval = form.freq === 'weekly' ? 4 : form.freq === 'daily' ? 30 : 12;
 
   const recurrence: RecurrenceRule | null = form.repeats
@@ -362,56 +467,59 @@ export function buildEventPayload(
     !form.repeats && form.regClosesInput ? parseLocalDateTimeInput(form.regClosesInput) : null;
 
   return {
-    unitId: form.unitId,
-    title: form.title,
-    categoryId: form.categoryId,
-    description: form.description,
-    startAt,
-    endAt,
-    allDay: form.allDay,
-    timezone: form.repeats ? 'Africa/Lagos' : form.timezone,
-    onlineOnly: form.onlineOnly,
-    venue: form.venue,
-    street: form.street,
-    town: form.town,
-    state: form.state,
-    onlineLink: form.onlineLink,
-    contactName: form.contactName,
-    contactPhone: form.contactPhone,
-    flyerKey: form.flyerKey,
-    recurrence,
-    reminders: form.reminders,
-    notifyMembers: form.notifyMembers,
-    status: targetStatus,
-    registration: {
-      enabled: form.regEnabled,
-      eligibility: form.eligibility,
-      capacity: cap,
-      opensAt,
-      closesAt,
-      seriesOpensDaysBefore: Math.max(1, Math.min(60, Number(form.seriesOpensDays) || 7)),
-      feeNaira: fee,
-      holdHours: hold,
-      groupEnabled: form.groupEnabled,
-      groupMaxSize: Math.max(1, Math.min(50, Number(form.groupMaxSize) || 30)),
+    ok: true,
+    payload: {
+      unitId: form.unitId,
+      title: form.title,
+      categoryId: form.categoryId,
+      description: form.description,
+      startAt,
+      endAt,
+      allDay: form.allDay,
+      timezone: form.repeats ? 'Africa/Lagos' : form.timezone,
+      onlineOnly: form.onlineOnly,
+      venue: form.venue,
+      street: form.street,
+      town: form.town,
+      state: form.state,
+      onlineLink: form.onlineLink,
+      contactName: form.contactName,
+      contactPhone: form.contactPhone,
+      flyerKey: form.flyerKey,
+      recurrence,
+      reminders: form.reminders,
+      notifyMembers: form.notifyMembers,
+      status: targetStatus,
+      registration: {
+        enabled: form.regEnabled,
+        eligibility: form.eligibility,
+        capacity: cap,
+        opensAt,
+        closesAt,
+        seriesOpensDaysBefore: Math.max(1, Math.min(60, Number(form.seriesOpensDays) || 7)),
+        feeNaira: fee,
+        holdHours: hold,
+        groupEnabled: form.groupEnabled,
+        groupMaxSize: Math.max(1, Math.min(50, Number(form.groupMaxSize) || 30)),
+      },
+      bank:
+        fee > 0 &&
+        (form.bankName.trim() || form.accountName.trim() || form.accountNumber.trim())
+          ? {
+              bankName: form.bankName,
+              accountName: form.accountName,
+              accountNumber: form.accountNumber,
+            }
+          : null,
+      clashOverride,
+      version,
     },
-    bank:
-      fee > 0 &&
-      (form.bankName.trim() || form.accountName.trim() || form.accountNumber.trim())
-        ? {
-            bankName: form.bankName,
-            accountName: form.accountName,
-            accountNumber: form.accountNumber,
-          }
-        : null,
-    clashOverride,
-    version,
   };
 }
 
 export function buildClashCandidate(
   id: string | undefined,
-  payload: ReturnType<typeof buildEventPayload>,
+  payload: EventPayload,
 ): PublicEvent {
   return {
     id: id && id !== 'new' ? id : 'candidate',

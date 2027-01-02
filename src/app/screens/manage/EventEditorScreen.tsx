@@ -9,7 +9,7 @@ import { LocationContactSection } from './event-editor/LocationContactSection';
 import { RecurrenceSection } from './event-editor/RecurrenceSection';
 import { RegistrationSection } from './event-editor/RegistrationSection';
 import { SeriesScopeSection } from './event-editor/SeriesScopeSection';
-import { ONE_OFF_TIMEZONES } from './event-editor/types';
+import { ONE_OFF_TIMEZONES, toDateInputValue } from './event-editor/types';
 import { useEventEditor } from './event-editor/useEventEditor';
 import styles from './EventEditorScreen.module.css';
 
@@ -22,6 +22,24 @@ export default function EventEditorScreen({ id }: { id?: string }) {
     ed.status === 'published' &&
     ed.originalIsSeries &&
     ed.seriesScope === 'single';
+
+  const handleAllDayChange = (allDay: boolean) => {
+    const startDate = toDateInputValue(form.startInput);
+    const endDate = toDateInputValue(form.endInput);
+    if (allDay) {
+      updateForm({
+        allDay: true,
+        startInput: startDate,
+        endInput: endDate,
+      });
+    } else {
+      updateForm({
+        allDay: false,
+        startInput: startDate ? `${startDate}T09:00` : '',
+        endInput: endDate ? `${endDate}T11:00` : '',
+      });
+    }
+  };
 
   const primaryLabel =
     ed.isNew || ed.status === 'draft'
@@ -149,7 +167,7 @@ export default function EventEditorScreen({ id }: { id?: string }) {
               <Checkbox
                 id="ev-allday"
                 checked={form.allDay}
-                onChange={(allDay) => updateForm({ allDay })}
+                onChange={handleAllDayChange}
                 label="All-day event"
               />
 
@@ -163,7 +181,7 @@ export default function EventEditorScreen({ id }: { id?: string }) {
                   id="ev-start"
                   type={form.allDay ? 'date' : 'datetime-local'}
                   invalid={Boolean(ed.fieldErrors['startAt'])}
-                  value={form.startInput}
+                  value={form.allDay ? toDateInputValue(form.startInput) : form.startInput}
                   onInput={(e) =>
                     updateForm({ startInput: (e.currentTarget as HTMLInputElement).value })
                   }
@@ -180,7 +198,7 @@ export default function EventEditorScreen({ id }: { id?: string }) {
                   id="ev-end"
                   type={form.allDay ? 'date' : 'datetime-local'}
                   invalid={Boolean(ed.fieldErrors['endAt'])}
-                  value={form.endInput}
+                  value={form.allDay ? toDateInputValue(form.endInput) : form.endInput}
                   onInput={(e) =>
                     updateForm({ endInput: (e.currentTarget as HTMLInputElement).value })
                   }

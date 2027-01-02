@@ -110,7 +110,7 @@ operationAdminRoutes.post('/events/:id/hide', async (c) => {
           .where(eq(exceptions.eventId, id));
         const excMap = new Map(excRows.map((ex) => [ex.occurrenceKey, ex]));
 
-        const holdByOcc = new Map<string, number | null>();
+        const holdByOcc = new Map<string, number>();
         for (const s of pendingSubs) {
           if (!holdByOcc.has(s.occurrenceKey)) {
             const resolved = resolveOccurrenceSnapshot(
@@ -118,15 +118,17 @@ operationAdminRoutes.post('/events/:id/hide', async (c) => {
               excMap.get(s.occurrenceKey),
               s.occurrenceKey,
             );
+            const computedHold = computeHoldExpiry({
+              now,
+              holdHours: ev.regHoldHours,
+              occStart: resolved.startAt,
+              occEnd: resolved.endAt,
+              closesAt: ev.recurrenceJson ? resolved.startAt : ev.regClosesAt,
+            });
+            // Never write NULL when holdHours is enabled, because NULL means "never expires".
             holdByOcc.set(
               s.occurrenceKey,
-              computeHoldExpiry({
-                now,
-                holdHours: ev.regHoldHours,
-                occStart: resolved.startAt,
-                occEnd: resolved.endAt,
-                closesAt: ev.recurrenceJson ? resolved.startAt : ev.regClosesAt,
-              }),
+              computedHold ?? now + ev.regHoldHours * 60 * 60 * 1000,
             );
           }
         }
@@ -134,17 +136,14 @@ operationAdminRoutes.post('/events/:id/hide', async (c) => {
         const holdMapJson = JSON.stringify(Object.fromEntries(holdByOcc));
         await c.env.DB.prepare(
           `UPDATE submissions
-           SET hold_expires_at = CASE
-                 WHEN json_type(?, '$."' || occurrence_key || '"') = 'null' THEN NULL
-                 ELSE CAST(json_extract(?, '$."' || occurrence_key || '"') AS INTEGER)
-               END,
+           SET hold_expires_at = CAST(json_extract(?, '$."' || occurrence_key || '"') AS INTEGER),
                hold_reminded_at = NULL,
                updated_at = ?
            WHERE event_id = ?
              AND status = 'pending_payment'
              AND json_type(?, '$."' || occurrence_key || '"') IS NOT NULL`,
         )
-          .bind(holdMapJson, holdMapJson, now, id, holdMapJson)
+          .bind(holdMapJson, now, id, holdMapJson)
           .run();
       }
     }

@@ -211,7 +211,15 @@ export function useEventEditor(id?: string) {
   const submitSave = async (targetStatus: 'draft' | 'published', overrideClash = false) => {
     setError(null);
     setFieldErrors({});
-    const payload = buildEventPayload(form, targetStatus, overrideClash, version);
+    const built = buildEventPayload(form, targetStatus, overrideClash, version);
+    if (!built.ok) {
+      setFieldErrors(built.fields);
+      setError(built.message);
+      setErrorSeq((n) => n + 1);
+      window.setTimeout(() => focusFirstFieldError(built.fields), 0);
+      return;
+    }
+    const payload = built.payload;
 
     // Run client-side clash detection against a fresh catalogue snapshot before publishing
     if (targetStatus === 'published' && !overrideClash) {

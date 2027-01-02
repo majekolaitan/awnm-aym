@@ -87,7 +87,7 @@ export function resolveSelectedOccurrence(
   }
   const matched = findOccurrenceByKey(event, occParam);
   if (matched) return matched;
-  return getNextOccurrence(event, Date.now() - 86400000);
+  return getNextOccurrence(event, Date.now());
 }
 
 export function getOccurrenceDisplay(

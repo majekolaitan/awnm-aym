@@ -73,13 +73,15 @@ async function applySubmissionAction(
       .where(and(eq(exceptions.eventId, ev.id), eq(exceptions.occurrenceKey, sub.occurrenceKey)))
       .get();
     const resolved = resolveOccurrenceSnapshot(ev, exc, sub.occurrenceKey);
-    newHold = computeHoldExpiry({
+    const computedHold = computeHoldExpiry({
       now,
       holdHours: ev.regHoldHours,
       occStart: resolved.startAt,
       occEnd: resolved.endAt,
       closesAt: ev.recurrenceJson ? resolved.startAt : ev.regClosesAt,
     });
+    // Never write NULL when holdHours is enabled, because NULL means "never expires".
+    newHold = computedHold ?? now + ev.regHoldHours * 60 * 60 * 1000;
   }
   const holdExpired = isHoldExpired(sub, now);
 

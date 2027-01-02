@@ -187,7 +187,7 @@ publicRoutes.get('/events/:code', async (c) => {
     if (!effectiveOccKey) {
       const now = Date.now();
       const nextOcc =
-        getNextOccurrence(selected.pub, now - 86400000) ??
+        getNextOccurrence(selected.pub, now) ??
         getNextOccurrence(selected.pub, selected.pub.startAt - 86400000);
       effectiveOccKey = nextOcc?.occurrenceKey ?? 'single';
     }
